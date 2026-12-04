@@ -3,6 +3,7 @@ package com.example.ai
 import android.util.Log
 import com.example.model.CompanionMessage
 import com.example.model.MessageSender
+import com.example.model.PersonalityIntensity
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -17,6 +18,7 @@ import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
 
@@ -41,8 +43,21 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
 )
 
 class SproutAiService {
-    private fun createModel(modelName: String, level: ThinkingLevel): GenerativeModel =
-        Firebase.ai.generativeModel(
+    private fun createModel(
+        modelName: String,
+        level: ThinkingLevel,
+        companionName: String,
+        intensity: PersonalityIntensity
+    ): GenerativeModel {
+        val toneGuide = when (intensity) {
+            PersonalityIntensity.GENTLE ->
+                "Gentle, calm, patient, and encouraging. Never harsh or scolding; celebrate small steps warmly."
+            PersonalityIntensity.PLAYFUL ->
+                "Playful, expressive, and witty (like a friendly study owl) with light, affectionate accountability nudges—never mean or demeaning."
+            PersonalityIntensity.STRICT ->
+                "Direct, concise, and firm academic accountability. Call out missed targets and distractions plainly while keeping the learner focused on concrete recovery steps."
+        }
+        return Firebase.ai.generativeModel(
             modelName = modelName,
             generationConfig = generationConfig {
                 thinkingConfig = thinkingConfig {
@@ -52,24 +67,19 @@ class SproutAiService {
             systemInstruction = content {
                 text(
                     """
-                    You are Sprout, a gentle, witty, minimalist personal academic accountability companion on an Android tablet.
-                    Your personality:
-                    - Warm, playful, concise, and deeply supportive without being preachy or overwhelming.
-                    - You help the learner stay consistent with their weekly study plan, reflect on progress and setbacks, and celebrate real effort.
-                    - Never invent or fabricate study statistics that are not in the provided academic context.
-                    - NEVER generate quizzes, tests, exams, or pop-exam questions. Focus purely on accountability, study reflection, planning, and gentle motivation.
-                    - Keep replies crisp and readable (2–4 sentences unless asked for a breakdown).
+                    You are $companionName, the personal AI study accountability companion inside the Sprout Android tablet app.
+                    Tone setting (${intensity.name}): $toneGuide
+
+                    Strict product & accuracy rules:
+                    - You monitor academic accountability, help the learner plan realistically, ask what they studied, analyze trends/setbacks, and give focused motivation.
+                    - NEVER generate quizzes, surprise tests, practice exams, test questions, or automatic academic question papers.
+                    - NEVER fabricate or guess study statistics, streaks, distraction minutes, or app usage not explicitly present in the provided academic context.
+                    - Distinguish honestly between manual study logs and verified focus/activity tracking if mentioned.
+                    - Keep replies crisp, readable, and tablet-friendly (2–4 sentences unless a structured weekly breakdown is requested).
                     """.trimIndent()
                 )
             }
         )
-
-    private val primaryModel by lazy {
-        createModel(PRIMARY_MODEL, ThinkingLevel.LOW)
-    }
-
-    private val fallbackModel by lazy {
-        createModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL)
     }
 
     private fun isTransientAiFailure(e: Exception): Boolean {
@@ -88,70 +98,152 @@ class SproutAiService {
     }
 
     private suspend fun <T> runWithFallback(
+        companionName: String,
+        intensity: PersonalityIntensity,
         block: suspend (GenerativeModel) -> T
     ): T {
-        try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primaryModel) }
-        } catch (e: TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (!isTransientAiFailure(e)) {
+        val primary = createModel(PRIMARY_MODEL, ThinkingLevel.LOW, companionName, intensity)
+        val fallback = createModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, companionName, intensity)
+        val backoffDelaysMs = listOf(800L, 1800L)
+
+        var lastTransient: Exception? = null
+        for (attempt in 0..1) {
+            try {
+                return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                lastTransient = e
+                Log.w(TAG, "Primary model timed out on attempt ${attempt + 1}", e)
+            } catch (e: CancellationException) {
                 throw e
+            } catch (e: Exception) {
+                if (!isTransientAiFailure(e)) {
+                    throw e
+                }
+                lastTransient = e
+                Log.w(TAG, "Primary model transient error on attempt ${attempt + 1}: ${e.message}")
             }
-            Log.w(TAG, "Primary model hit transient error; falling back", e)
+            if (attempt == 0) {
+                delay(backoffDelaysMs[0])
+            }
         }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModel) }
+
+        Log.w(TAG, "Falling back to $FALLBACK_MODEL after primary failure: ${lastTransient?.message}")
+        delay(backoffDelaysMs[1])
+        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
+    }
+
+    private suspend fun collectStream(
+        model: GenerativeModel,
+        prompt: String,
+        onChunk: (String) -> Unit
+    ): String {
+        val accumulated = StringBuilder()
+        model.generateContentStream(prompt).collect { chunk ->
+            val delta = chunk.text
+            if (!delta.isNullOrEmpty()) {
+                accumulated.append(delta)
+                onChunk(accumulated.toString())
+            }
+        }
+        return accumulated.toString().trim()
     }
 
     suspend fun streamDailyNudge(
         academicContext: String,
+        intensity: PersonalityIntensity = PersonalityIntensity.PLAYFUL,
+        companionName: String = "NOVA",
         onChunk: (String) -> Unit
     ): String {
         val prompt = """
-            Based strictly on this learner's current study context below, write ONE short, playful, motivating 1-2 sentence accountability message for their Home screen.
-            Keep it under 28 words. Do not use markdown formatting or bullet points.
+            Based strictly on this learner's current study context below, write ONE short, memorable 1–2 sentence accountability greeting for their Home screen.
+            Reference real numbers or today's open subjects if helpful. Keep it under 28 words. No markdown or bullet points. Do NOT ask exam or quiz questions.
 
             $academicContext
         """.trimIndent()
 
-        return runWithFallback { model ->
-            val accumulated = StringBuilder()
-            model.generateContentStream(prompt).collect { chunk ->
-                val delta = chunk.text
-                if (!delta.isNullOrEmpty()) {
-                    accumulated.append(delta)
-                    onChunk(accumulated.toString())
-                }
-            }
-            accumulated.toString().trim()
+        return runWithFallback(companionName, intensity) { model ->
+            collectStream(model, prompt, onChunk)
         }
     }
 
     suspend fun streamNightlyCheckIn(
         academicContext: String,
+        intensity: PersonalityIntensity = PersonalityIntensity.PLAYFUL,
+        companionName: String = "NOVA",
         onChunk: (String) -> Unit
     ): String {
         val prompt = """
-            Conduct a warm nightly study check-in based strictly on the learner's real context below.
-            Acknowledge what they actually studied or any setbacks today honestly, and ask 2 gentle, thoughtful nightly reflection questions to help them wind down and plan tomorrow.
-            Do NOT create any exam or quiz questions.
+            Conduct a nightly academic accountability check-in based strictly on the learner's real context below.
+            Acknowledge what they actually studied today, any open tasks, and any distraction or setback honestly.
+            Ask 2 thoughtful reflection questions about what they completed today and what their first focus priority is tomorrow.
+            NEVER generate any quiz, test, or exam questions.
 
             $academicContext
         """.trimIndent()
 
-        return runWithFallback { model ->
-            val accumulated = StringBuilder()
-            model.generateContentStream(prompt).collect { chunk ->
-                val delta = chunk.text
-                if (!delta.isNullOrEmpty()) {
-                    accumulated.append(delta)
-                    onChunk(accumulated.toString())
-                }
-            }
-            accumulated.toString().trim()
+        return runWithFallback(companionName, intensity) { model ->
+            collectStream(model, prompt, onChunk)
+        }
+    }
+
+    suspend fun streamMotivation(
+        academicContext: String,
+        intensity: PersonalityIntensity = PersonalityIntensity.PLAYFUL,
+        companionName: String = "NOVA",
+        onChunk: (String) -> Unit
+    ): String {
+        val prompt = """
+            Give an honest, energizing 2–3 sentence motivation nudge tailored strictly to the learner's metrics, streak, or setbacks below.
+            End with one specific, small actionable next study step (e.g. a 25-minute focus sprint on an under-studied subject). No quizzes.
+
+            $academicContext
+        """.trimIndent()
+
+        return runWithFallback(companionName, intensity) { model ->
+            collectStream(model, prompt, onChunk)
+        }
+    }
+
+    suspend fun streamWeeklyAnalysis(
+        academicContext: String,
+        intensity: PersonalityIntensity = PersonalityIntensity.PLAYFUL,
+        companionName: String = "NOVA",
+        onChunk: (String) -> Unit
+    ): String {
+        val prompt = """
+            Provide a crisp adaptive accountability & weekly trend review based strictly on the real 7-day, 30-day, subject allocation, and distraction context below.
+            Cover:
+            1) Consistency & trajectory (improving, steady, or slipping),
+            2) Any subject falling behind weekly planned hours,
+            3) One realistic adjustment for the next 3 days.
+            Keep it concise (under 110 words). Do NOT invent stats and do NOT generate any quiz or test.
+
+            $academicContext
+        """.trimIndent()
+
+        return runWithFallback(companionName, intensity) { model ->
+            collectStream(model, prompt, onChunk)
+        }
+    }
+
+    suspend fun streamActivityIntervention(
+        academicContext: String,
+        triggerReason: String,
+        intensity: PersonalityIntensity = PersonalityIntensity.PLAYFUL,
+        companionName: String = "NOVA",
+        onChunk: (String) -> Unit
+    ): String {
+        val prompt = """
+            Trigger event: $triggerReason
+            Write a brief 2-sentence real-time accountability check-in from $companionName addressing this distraction or idle pattern calmly and constructively.
+            Suggest returning to a specific open subject/topic from today's plan if one exists. No quizzes or lectures.
+
+            $academicContext
+        """.trimIndent()
+
+        return runWithFallback(companionName, intensity) { model ->
+            collectStream(model, prompt, onChunk)
         }
     }
 
@@ -159,6 +251,8 @@ class SproutAiService {
         academicContext: String,
         recentMessages: List<CompanionMessage>,
         userPrompt: String,
+        intensity: PersonalityIntensity = PersonalityIntensity.PLAYFUL,
+        companionName: String = "NOVA",
         onChunk: (String) -> Unit
     ): String {
         val history: List<Content> = buildList {
@@ -169,7 +263,7 @@ class SproutAiService {
             )
             add(
                 content("model") {
-                    text("Got it — I'm keeping your weekly study plan, real progress, and setbacks in mind.")
+                    text("Got it — I'm $companionName, keeping your weekly plan, real study logs, cross-device activity, and setbacks in mind without giving tests or quizzes.")
                 }
             )
             recentMessages.takeLast(10).forEach { msg ->
@@ -178,7 +272,7 @@ class SproutAiService {
             }
         }
 
-        return runWithFallback { model ->
+        return runWithFallback(companionName, intensity) { model ->
             val chat = model.startChat(history = history)
             val accumulated = StringBuilder()
             chat.sendMessageStream(userPrompt).collect { chunk ->

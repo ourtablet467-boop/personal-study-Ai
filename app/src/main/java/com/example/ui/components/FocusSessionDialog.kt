@@ -17,6 +17,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -42,41 +43,53 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.model.CompanionMood
 import com.example.model.FocusOutcome
+import com.example.model.FocusSessionStatus
 import com.example.viewmodel.FocusSessionState
 
 @Composable
 fun FocusSessionDialog(
     state: FocusSessionState,
     companionName: String,
+    shieldLabel: String = "",
+    reducedMotion: Boolean = false,
     onToggleRunning: () -> Unit,
     onAddDistraction: () -> Unit,
-    onFinish: (FocusOutcome, String) -> Unit,
-    onDismiss: () -> Unit
+    onFinish: (FocusOutcome, FocusSessionStatus, String) -> Unit,
+    onCancelSession: () -> Unit
 ) {
     if (!state.isActive) return
 
-    var reflectionNote by remember { mutableStateOf("") }
-    val targetSeconds = (state.targetMinutes * 60).coerceAtLeast(60)
+    var reflectionNote by remember(state.sessionId) { mutableStateOf("") }
+    val targetSeconds = (state.targetMinutes * 60L).coerceAtLeast(60L)
     val progress = (state.elapsedSeconds.toFloat() / targetSeconds.toFloat()).coerceIn(0f, 1f)
-    val minutes = state.elapsedSeconds / 60
-    val seconds = state.elapsedSeconds % 60
-    val timeLabel = "%02d:%02d".format(minutes, seconds)
+    val hours = state.elapsedSeconds / 3600L
+    val minutes = (state.elapsedSeconds % 3600L) / 60L
+    val seconds = state.elapsedSeconds % 60L
+    val timeLabel = if (hours > 0L) {
+        "%02d:%02d:%02d".format(hours, minutes, seconds)
+    } else {
+        "%02d:%02d".format(minutes, seconds)
+    }
 
     val mascotMood = when {
-        state.distractionMinutes >= 5 -> CompanionMood.DISAPPOINTED
+        state.distractionMinutes >= 5 -> CompanionMood.WORRIED
         !state.isRunning -> CompanionMood.IDLE
         progress >= 1f -> CompanionMood.CELEBRATING
-        else -> CompanionMood.HAPPY
+        else -> CompanionMood.FOCUSED
     }
 
     Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        onDismissRequest = { /* Keep session explicitly paused/completed/cancelled via controls */ },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false
+        )
     ) {
         Surface(
             modifier = Modifier
                 .padding(24.dp)
-                .widthIn(max = 560.dp)
+                .widthIn(max = 580.dp)
                 .fillMaxWidth(),
             shape = MaterialTheme.shapes.extraLarge,
             color = MaterialTheme.colorScheme.surface,
@@ -85,7 +98,7 @@ fun FocusSessionDialog(
             Column(
                 modifier = Modifier.padding(28.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -107,19 +120,46 @@ fun FocusSessionDialog(
                         }
                     }
                     IconButton(
-                        onClick = onDismiss,
+                        onClick = onCancelSession,
                         modifier = Modifier.testTag("close_focus_button")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
-                            contentDescription = "Cancel focus session"
+                            contentDescription = "Cancel session without saving"
                         )
+                    }
+                }
+
+                if (shieldLabel.isNotBlank()) {
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Shield,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = shieldLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
                     }
                 }
 
                 SproutMascot(
                     mood = mascotMood,
-                    size = 112.dp
+                    size = 108.dp,
+                    reducedMotion = reducedMotion,
+                    companionName = companionName
                 )
 
                 Text(
@@ -137,9 +177,11 @@ fun FocusSessionDialog(
                     trackColor = MaterialTheme.colorScheme.surfaceVariant
                 )
 
+                val wholeMin = state.elapsedSeconds / 60L
+                val statusHint = if (!state.isRunning) "Paused" else if (progress >= 1f) "Target Reached" else "Focused"
                 Text(
-                    text = "$companionName is focusing with you • Target ${state.targetMinutes}m • Distractions: ${state.distractionMinutes}m",
-                    style = MaterialTheme.typography.bodyMedium,
+                    text = "$companionName ($statusHint) • Target ${state.targetMinutes}m • Logged ${wholeMin}m (${state.elapsedSeconds}s) • Distractions: ${state.distractionMinutes}m",
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
@@ -191,10 +233,23 @@ fun FocusSessionDialog(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     TextButton(
-                        onClick = { onFinish(FocusOutcome.SETBACK, reflectionNote) },
+                        onClick = onCancelSession,
+                        modifier = Modifier
+                            .weight(0.8f)
+                            .height(50.dp)
+                            .testTag("focus_cancel_button")
+                    ) {
+                        Text("Cancel")
+                    }
+
+                    TextButton(
+                        onClick = {
+                            val outcome = if (state.distractionMinutes >= 5) FocusOutcome.SETBACK else FocusOutcome.INTERRUPTED
+                            onFinish(outcome, FocusSessionStatus.INTERRUPTED, reflectionNote)
+                        },
                         modifier = Modifier
                             .weight(1f)
                             .height(50.dp)
@@ -203,13 +258,15 @@ fun FocusSessionDialog(
                             contentColor = MaterialTheme.colorScheme.error
                         )
                     ) {
-                        Text("Log Setback")
+                        Text("Interrupted")
                     }
 
                     Button(
-                        onClick = { onFinish(FocusOutcome.COMPLETED, reflectionNote) },
+                        onClick = {
+                            onFinish(FocusOutcome.COMPLETED, FocusSessionStatus.COMPLETED, reflectionNote)
+                        },
                         modifier = Modifier
-                            .weight(1.4f)
+                            .weight(1.3f)
                             .height(50.dp)
                             .testTag("focus_complete_button")
                     ) {
@@ -218,8 +275,8 @@ fun FocusSessionDialog(
                             contentDescription = null,
                             modifier = Modifier.size(20.dp)
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Complete & Save")
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Complete")
                     }
                 }
             }

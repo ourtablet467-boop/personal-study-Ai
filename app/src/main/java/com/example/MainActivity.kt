@@ -61,17 +61,24 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.ai.AiUsageGuard
 import com.example.ai.SproutAiService
 import com.example.auth.signOut
+import com.example.core.FocusTimerPersistence
 import com.example.core.configureAppCheck
 import com.example.data.StudyRepository
+import com.example.integrations.AndroidPlatformIntegrationManager
 import com.example.model.CompanionMood
 import com.example.model.UiState
+import com.example.shield.FocusShieldStatusMode
 import com.example.ui.components.FocusSessionDialog
 import com.example.ui.components.SproutMascot
 import com.example.ui.screens.AiCompanionScreen
@@ -96,7 +103,7 @@ enum class SproutDestination(
     HOME("home", "Home", Icons.Rounded.Home, Icons.Outlined.Home),
     WEEKLY_PLAN("weekly_plan", "Weekly Plan", Icons.Rounded.CalendarMonth, Icons.Outlined.CalendarMonth),
     PROGRESS("progress", "Progress", Icons.Rounded.Insights, Icons.Outlined.Insights),
-    COMPANION("ai_companion", "Companion", Icons.Rounded.AutoAwesome, Icons.Outlined.AutoAwesome),
+    COMPANION("ai_companion", "NOVA", Icons.Rounded.AutoAwesome, Icons.Outlined.AutoAwesome),
     SETTINGS("settings", "Settings", Icons.Rounded.Settings, Icons.Outlined.Settings)
 }
 
@@ -160,6 +167,7 @@ private fun AuthenticatedSproutShell(
     userEmail: String?
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
@@ -176,11 +184,24 @@ private fun AuthenticatedSproutShell(
                     repository = StudyRepository(db),
                     aiService = SproutAiService(),
                     currentUserId = currentUserId,
-                    defaultDisplayName = defaultDisplayName
+                    defaultDisplayName = defaultDisplayName,
+                    timerPersistence = FocusTimerPersistence(app),
+                    aiGuard = AiUsageGuard(app),
+                    platformBridge = AndroidPlatformIntegrationManager(app)
                 )
             }
         }
     )
+
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshPlatformStatus()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val dashboardState by viewModel.dashboardState.collectAsStateWithLifecycle()
     val homeAiState by viewModel.homeAiState.collectAsStateWithLifecycle()
@@ -188,6 +209,8 @@ private fun AuthenticatedSproutShell(
     val actionBanner by viewModel.actionBanner.collectAsStateWithLifecycle()
     val manualMoodOverride by viewModel.manualMoodOverride.collectAsStateWithLifecycle()
     val focusState by viewModel.focusState.collectAsStateWithLifecycle()
+    val platformStatus by viewModel.platformStatus.collectAsStateWithLifecycle()
+    val aiGuardSnapshot by viewModel.aiGuardSnapshot.collectAsStateWithLifecycle()
 
     var currentTab by rememberSaveable { mutableStateOf(SproutDestination.HOME) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -245,13 +268,17 @@ private fun AuthenticatedSproutShell(
                         modifier = Modifier.fillMaxHeight(),
                         containerColor = MaterialTheme.colorScheme.surface,
                         header = {
+                            val railCompanionName = (dashboardState as? UiState.Success)?.data?.profile?.companionName ?: "NOVA"
+                            val railReducedMotion = (dashboardState as? UiState.Success)?.data?.profile?.reducedMotionEnabled ?: false
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier.padding(top = 12.dp, bottom = 12.dp)
                             ) {
                                 SproutMascot(
                                     mood = manualMoodOverride ?: CompanionMood.HAPPY,
-                                    size = 48.dp
+                                    size = 48.dp,
+                                    reducedMotion = railReducedMotion,
+                                    companionName = railCompanionName
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
@@ -330,7 +357,7 @@ private fun AuthenticatedSproutShell(
                                     homeAiState = homeAiState,
                                     displayedMood = displayedMood,
                                     onCycleMascotMood = { viewModel.cycleCompanionMoodPreview() },
-                                    onRefreshAiNudge = { viewModel.refreshHomeNudge(data) },
+                                    onRefreshAiNudge = { viewModel.refreshHomeNudge(data, forceRefresh = true) },
                                     onStartFocus = { id, name, topic, mins ->
                                         viewModel.openFocusSession(id, name, topic, mins)
                                     },
@@ -357,6 +384,7 @@ private fun AuthenticatedSproutShell(
 
                                 SproutDestination.PROGRESS -> ProgressScreen(
                                     data = data,
+                                    platformStatus = platformStatus,
                                     onLogManualSession = { id, name, topic, studied, distracted, outcome, note ->
                                         viewModel.logManualStudySession(
                                             id, name, topic, studied, distracted, outcome, note
@@ -368,20 +396,47 @@ private fun AuthenticatedSproutShell(
                                     data = data,
                                     aiStreamState = companionAiState,
                                     displayedMood = displayedMood,
+                                    aiGuardSnapshot = aiGuardSnapshot,
                                     onSendMessage = { text, type ->
                                         viewModel.sendCompanionMessage(data, text, type)
                                     },
                                     onNightlyCheckIn = { viewModel.startNightlyCheckIn(data) },
+                                    onWeeklyAnalysis = { viewModel.requestWeeklyAnalysis(data) },
                                     onClearChat = { msgs -> viewModel.clearCompanionChat(msgs) }
                                 )
 
                                 SproutDestination.SETTINGS -> SettingsScreen(
                                     data = data,
                                     userEmail = userEmail,
-                                    onSaveSettings = { dName, cName, dailyMin, weeklyHr, hour, min, rem, appBlk, actMon ->
+                                    platformStatus = platformStatus,
+                                    onSaveSettings = { dName, cName, dailyMin, weeklyHr, hour, min, rem, appBlk, actMon, pTone, nInt, mHr, qStart, qEnd, wRep, dAlerts, redMotion, aiLim ->
                                         viewModel.saveSettings(
-                                            dName, cName, dailyMin, weeklyHr, hour, min, rem, appBlk, actMon
+                                            dName, cName, dailyMin, weeklyHr, hour, min, rem, appBlk, actMon,
+                                            pTone, nInt, mHr, qStart, qEnd, wRep, dAlerts, redMotion, aiLim
                                         )
+                                    },
+                                    onOpenUsageAccessSettings = {
+                                        viewModel.platformBridge.createUsageAccessIntent()?.let {
+                                            context.startActivity(it)
+                                        }
+                                    },
+                                    onOpenAccessibilitySettings = {
+                                        viewModel.platformBridge.createAccessibilitySettingsIntent()?.let {
+                                            context.startActivity(it)
+                                        }
+                                    },
+                                    onToggleMonitoringPaused = {
+                                        viewModel.toggleMonitoringPaused(data.profile, data.appRules)
+                                    },
+                                    onSyncUsageNow = { viewModel.syncDeviceUsageNow(data) },
+                                    onSaveAppRule = { pkg, label, plat, cat, blocked ->
+                                        viewModel.saveAppRule(pkg, label, plat, cat, blocked)
+                                    },
+                                    onDeleteAppRule = { ruleId ->
+                                        viewModel.deleteAppRule(ruleId)
+                                    },
+                                    onRefreshPermissions = {
+                                        viewModel.refreshPlatformStatus(data.profile, data.appRules)
                                     },
                                     onSignOut = {
                                         signOut(credentialManager = credentialManager, scope = scope)
@@ -389,15 +444,24 @@ private fun AuthenticatedSproutShell(
                                 )
                             }
 
+                            val shieldBadge = when (platformStatus.shieldMode) {
+                                FocusShieldStatusMode.ARMED_HARD -> "Focus Shield Active"
+                                FocusShieldStatusMode.SOFT_BLOCK -> "Soft Block (Enable Accessibility in Settings)"
+                                FocusShieldStatusMode.BYPASSED -> "2-Min Emergency Bypass Active"
+                                FocusShieldStatusMode.DISARMED -> if (data.profile.appBlockHookEnabled) "Shield Standby" else ""
+                            }
+
                             FocusSessionDialog(
                                 state = focusState,
                                 companionName = data.profile.companionName,
+                                shieldLabel = shieldBadge,
+                                reducedMotion = data.profile.reducedMotionEnabled,
                                 onToggleRunning = { viewModel.toggleFocusRunning() },
                                 onAddDistraction = { viewModel.addFocusDistractionMinute() },
-                                onFinish = { outcome, note ->
-                                    viewModel.finishAndSaveFocusSession(outcome, note)
+                                onFinish = { outcome, status, note ->
+                                    viewModel.finishAndSaveFocusSession(outcome, status, note)
                                 },
-                                onDismiss = { viewModel.dismissFocusWithoutSaving() }
+                                onCancelSession = { viewModel.cancelFocusSession() }
                             )
                         }
                     }

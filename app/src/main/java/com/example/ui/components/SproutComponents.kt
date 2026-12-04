@@ -105,10 +105,11 @@ fun SubjectColorPickerRow(
 fun SectionHeader(
     title: String,
     subtitle: String? = null,
+    modifier: Modifier = Modifier,
     trailing: @Composable (() -> Unit)? = null
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {

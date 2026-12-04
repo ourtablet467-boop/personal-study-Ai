@@ -10,13 +10,89 @@ enum class CompanionMood {
     IDLE,
     HAPPY,
     THINKING,
+    FOCUSED,
     DISAPPOINTED,
     SLEEPING,
-    CELEBRATING;
+    CELEBRATING,
+    WORRIED,
+    MOTIVATING;
 
     companion object {
         fun fromWire(raw: String?): CompanionMood =
             entries.firstOrNull { it.name == raw } ?: IDLE
+    }
+}
+
+enum class PersonalityIntensity(val label: String, val description: String) {
+    GENTLE("Gentle", "Warm, patient, and encouraging reminders."),
+    PLAYFUL("Playful", "Witty accountability with light, humorous roasting."),
+    STRICT("Strict", "Direct, no-excuses academic discipline.")
+    ;
+
+    companion object {
+        fun fromWire(raw: String?): PersonalityIntensity =
+            entries.firstOrNull { it.name == raw } ?: PLAYFUL
+    }
+}
+
+enum class NotificationIntensity(val label: String) {
+    LIGHT("Light (essential only)"),
+    BALANCED("Balanced"),
+    FIRM("Firm accountability");
+
+    companion object {
+        fun fromWire(raw: String?): NotificationIntensity =
+            entries.firstOrNull { it.name == raw } ?: BALANCED
+    }
+}
+
+enum class FocusSessionStatus {
+    ACTIVE,
+    PAUSED,
+    COMPLETED,
+    INTERRUPTED,
+    CANCELLED;
+
+    companion object {
+        fun fromWire(raw: String?): FocusSessionStatus =
+            entries.firstOrNull { it.name == raw } ?: COMPLETED
+    }
+}
+
+enum class ActivityEventSource(val label: String) {
+    FOCUS_TIMER("Focus Timer"),
+    MANUAL("Manual"),
+    ANDROID_USAGE("Android Usage"),
+    WINDOWS_AGENT("Windows Agent"),
+    BROWSER_EXTENSION("Browser Extension");
+
+    companion object {
+        fun fromWire(raw: String?): ActivityEventSource =
+            entries.firstOrNull { it.name == raw } ?: FOCUS_TIMER
+    }
+}
+
+enum class ActivityCategory(val label: String) {
+    STUDY("Study"),
+    PRODUCTIVE("Productive"),
+    NEUTRAL("Neutral"),
+    DISTRACTION("Distraction"),
+    BLOCKED("Blocked");
+
+    companion object {
+        fun fromWire(raw: String?): ActivityCategory =
+            entries.firstOrNull { it.name == raw } ?: NEUTRAL
+    }
+}
+
+enum class DevicePlatform {
+    ANDROID,
+    WINDOWS,
+    BROWSER;
+
+    companion object {
+        fun fromWire(raw: String?): DevicePlatform =
+            entries.firstOrNull { it.name == raw } ?: ANDROID
     }
 }
 
@@ -70,7 +146,9 @@ enum class MessageSender {
 enum class MessageType {
     CHAT,
     CHECK_IN,
-    MOTIVATION;
+    MOTIVATION,
+    INTERVENTION,
+    WEEKLY_ANALYSIS;
 
     companion object {
         fun fromWire(raw: String?): MessageType =
@@ -83,7 +161,7 @@ enum class MessageType {
 data class UserProfile(
     val userId: String = "",
     val displayName: String = "Learner",
-    val companionName: String = "Sprout",
+    val companionName: String = "NOVA",
     val dailyTargetMinutes: Long = 120L,
     val weeklyTargetHours: Long = 14L,
     val nightlyCheckInHour: Long = 20L,
@@ -91,6 +169,15 @@ data class UserProfile(
     val focusReminderEnabled: Boolean = true,
     val appBlockHookEnabled: Boolean = false,
     val activityMonitorHookEnabled: Boolean = false,
+    val personalityIntensity: String = PersonalityIntensity.PLAYFUL.name,
+    val notificationIntensity: String = NotificationIntensity.BALANCED.name,
+    val morningReminderHour: Long = 8L,
+    val quietHoursStartHour: Long = 22L,
+    val quietHoursEndHour: Long = 7L,
+    val weeklyReportEnabled: Boolean = true,
+    val distractionAlertsEnabled: Boolean = true,
+    val reducedMotionEnabled: Boolean = false,
+    val aiDailyCallLimit: Long = 20L,
     val createdAt: Timestamp? = null,
     val updatedAt: Timestamp? = null
 )
@@ -136,9 +223,17 @@ data class StudyLog(
     val distractionMinutes: Long = 0L,
     val focusOutcome: String = FocusOutcome.COMPLETED.name,
     val reflectionNote: String = "",
+    val durationSeconds: Long = 0L,
+    val source: String = ActivityEventSource.FOCUS_TIMER.name,
+    val status: String = FocusSessionStatus.COMPLETED.name,
+    val sessionId: String = "",
+    val deviceId: String = "",
     val createdAt: Timestamp? = null,
     val updatedAt: Timestamp? = null
-)
+) {
+    fun effectiveStudySeconds(): Long =
+        if (durationSeconds > 0L) durationSeconds else studiedMinutes * 60L
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -149,6 +244,93 @@ data class CompanionMessage(
     val message: String = "",
     val mood: String = CompanionMood.IDLE.name,
     val messageType: String = MessageType.CHAT.name,
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class DeviceRegistration(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val deviceId: String = "",
+    val platform: String = DevicePlatform.ANDROID.name,
+    val deviceName: String = "Android Tablet",
+    val monitoringEnabled: Boolean = false,
+    val shieldEnabled: Boolean = false,
+    val lastSyncAt: Timestamp? = null,
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class ActivityEvent(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val deviceId: String = "",
+    val platform: String = DevicePlatform.ANDROID.name,
+    val applicationIdentifier: String = "",
+    val domain: String = "",
+    val activityCategory: String = ActivityCategory.NEUTRAL.name,
+    val dateKey: String = "",
+    val startedAt: Long = 0L,
+    val endedAt: Long = 0L,
+    val durationSeconds: Long = 0L,
+    val eventSource: String = ActivityEventSource.ANDROID_USAGE.name,
+    val sessionId: String = "",
+    val syncTimestamp: Timestamp? = null,
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class AppClassificationRule(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val packageOrDomain: String = "",
+    val displayLabel: String = "",
+    val platform: String = DevicePlatform.ANDROID.name,
+    val category: String = ActivityCategory.NEUTRAL.name,
+    val shieldBlocked: Boolean = false,
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class ActiveFocusSessionRecord(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val sessionId: String = "",
+    val subjectId: String = "",
+    val subjectName: String = "",
+    val topicTitle: String = "",
+    val targetMinutes: Long = 25L,
+    val status: String = FocusSessionStatus.ACTIVE.name,
+    val source: String = ActivityEventSource.FOCUS_TIMER.name,
+    val accumulatedSeconds: Long = 0L,
+    val distractionMinutes: Long = 0L,
+    val startedEpochMs: Long = 0L,
+    val deviceId: String = "",
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class DailySummaryRecord(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val dateKey: String = "",
+    val verifiedFocusSeconds: Long = 0L,
+    val manualStudySeconds: Long = 0L,
+    val deviceActivityStudySeconds: Long = 0L,
+    val distractionSeconds: Long = 0L,
+    val completedTopics: Long = 0L,
+    val targetMinutes: Long = 120L,
+    val targetMet: Boolean = false,
     val createdAt: Timestamp? = null,
     val updatedAt: Timestamp? = null
 )

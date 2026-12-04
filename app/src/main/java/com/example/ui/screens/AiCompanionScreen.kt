@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -45,11 +46,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.ai.AiGuardSnapshot
 import com.example.model.AiStreamState
 import com.example.model.CompanionMessage
 import com.example.model.CompanionMood
 import com.example.model.MessageSender
 import com.example.model.MessageType
+import com.example.model.PersonalityIntensity
 import com.example.ui.components.SproutCard
 import com.example.ui.components.SproutMascot
 import com.example.viewmodel.StudyDashboardData
@@ -60,14 +63,18 @@ fun AiCompanionScreen(
     data: StudyDashboardData,
     aiStreamState: AiStreamState,
     displayedMood: CompanionMood,
+    aiGuardSnapshot: AiGuardSnapshot?,
     onSendMessage: (String, MessageType) -> Unit,
     onNightlyCheckIn: () -> Unit,
+    onWeeklyAnalysis: () -> Unit,
     onClearChat: (List<CompanionMessage>) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var inputText by remember { mutableStateOf("") }
     val isBusy = aiStreamState is AiStreamState.Loading || aiStreamState is AiStreamState.Streaming
     val activeMood = if (isBusy) CompanionMood.THINKING else displayedMood
+    val personality = PersonalityIntensity.fromWire(data.profile.personalityIntensity)
+    val reducedMotion = data.profile.reducedMotionEnabled
 
     val listState = rememberLazyListState()
     LaunchedEffect(data.companionMessages.size, aiStreamState) {
@@ -93,7 +100,7 @@ fun AiCompanionScreen(
             if (isWide) {
                 SproutCard(
                     modifier = Modifier
-                        .width(310.dp)
+                        .width(320.dp)
                         .fillMaxHeight()
                 ) {
                     Column(
@@ -103,7 +110,9 @@ fun AiCompanionScreen(
                     ) {
                         SproutMascot(
                             mood = activeMood,
-                            size = 120.dp
+                            size = 120.dp,
+                            reducedMotion = reducedMotion,
+                            companionName = data.profile.companionName
                         )
                         Text(
                             text = data.profile.companionName,
@@ -111,7 +120,7 @@ fun AiCompanionScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = if (isBusy) "Thinking with Gemini..." else "Synced with your weekly plan",
+                            text = if (isBusy) "Thinking with Gemini..." else "${personality.label} accountability",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -132,10 +141,17 @@ fun AiCompanionScreen(
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = "• ${data.subjects.size} planned subjects\n• ${data.todayStudiedMinutes}/${data.todayTargetMinutes}m today\n• ${data.currentStreakDays} day streak\n• ${data.completedTopicsCount}/${data.totalTopicsCount} topics done",
+                                text = "• ${data.subjects.size} planned subjects\n• ${data.todayStudiedMinutes}/${data.todayTargetMinutes}m today\n• ${data.analytics.trendReport.consistency7DayPercent}% 7d consistency (${data.analytics.trendReport.trendDirection.label})\n• ${data.completedTopicsCount}/${data.totalTopicsCount} topics done",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            if (aiGuardSnapshot != null) {
+                                Text(
+                                    text = "AI calls today: ${aiGuardSnapshot.callsUsedToday}/${aiGuardSnapshot.dailyLimit}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
 
@@ -153,9 +169,21 @@ fun AiCompanionScreen(
                     }
 
                     OutlinedButton(
+                        onClick = onWeeklyAnalysis,
+                        enabled = !isBusy,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("weekly_analysis_button")
+                    ) {
+                        Icon(Icons.Rounded.Insights, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Weekly Analysis")
+                    }
+
+                    OutlinedButton(
                         onClick = {
                             onSendMessage(
-                                "Give me a playful, honest motivation nudge based on my progress and setbacks this week.",
+                                "Give me an honest motivation nudge based on my progress and setbacks this week.",
                                 MessageType.MOTIVATION
                             )
                         },
@@ -202,37 +230,50 @@ fun AiCompanionScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            SproutMascot(mood = activeMood, size = 54.dp)
+                            SproutMascot(
+                                mood = activeMood,
+                                size = 54.dp,
+                                reducedMotion = reducedMotion,
+                                companionName = data.profile.companionName
+                            )
                             Column {
                                 Text(
                                     text = data.profile.companionName,
                                     style = MaterialTheme.typography.titleLarge
                                 )
                                 Text(
-                                    text = "${data.todayStudiedMinutes}/${data.todayTargetMinutes}m today",
+                                    text = "${data.todayStudiedMinutes}/${data.todayTargetMinutes}m today • ${personality.label}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
-                        OutlinedButton(
-                            onClick = onNightlyCheckIn,
-                            enabled = !isBusy,
-                            modifier = Modifier.testTag("nightly_checkin_button_compact")
-                        ) {
-                            Text("Check-in")
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(
+                                onClick = onWeeklyAnalysis,
+                                enabled = !isBusy
+                            ) {
+                                Text("Analyze")
+                            }
+                            OutlinedButton(
+                                onClick = onNightlyCheckIn,
+                                enabled = !isBusy,
+                                modifier = Modifier.testTag("nightly_checkin_button_compact")
+                            ) {
+                                Text("Check-in")
+                            }
                         }
                     }
                 }
 
-                // Quick prompts
+                // Quick accountability prompts (no quizzes/exams)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     AssistChip(
                         onClick = {
-                            onSendMessage("How am I doing on my weekly study plan so far?", MessageType.CHAT)
+                            onSendMessage("Review my 7-day consistency and lagging subjects.", MessageType.CHAT)
                         },
                         enabled = !isBusy,
                         label = { Text("Review my week") }
@@ -246,14 +287,13 @@ fun AiCompanionScreen(
                     )
                     AssistChip(
                         onClick = {
-                            onSendMessage("What should I focus on next today?", MessageType.CHAT)
+                            onSendMessage("What should my next 25-minute focus block be?", MessageType.CHAT)
                         },
                         enabled = !isBusy,
                         label = { Text("Next focus step") }
                     )
                 }
 
-                // Messages stream
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -267,7 +307,12 @@ fun AiCompanionScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center
                         ) {
-                            SproutMascot(mood = CompanionMood.HAPPY, size = 96.dp)
+                            SproutMascot(
+                                mood = CompanionMood.HAPPY,
+                                size = 96.dp,
+                                reducedMotion = reducedMotion,
+                                companionName = data.profile.companionName
+                            )
                             Spacer(modifier = Modifier.height(12.dp))
                             Text(
                                 text = "Hi ${data.profile.displayName}! I'm ${data.profile.companionName}.",
@@ -275,7 +320,7 @@ fun AiCompanionScreen(
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "Ask me about your weekly plan, run a nightly study check-in, or reflect on setbacks together.",
+                                text = "Ask me to check in on what you studied, inspect weekly trends, or help recover from distractions.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -346,7 +391,6 @@ fun AiCompanionScreen(
                     }
                 }
 
-                // Input row
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,

@@ -4,12 +4,22 @@ import android.content.Context
 import com.example.R
 import com.example.core.OperationType
 import com.example.core.handleFirestoreError
+import com.example.model.ActiveFocusSessionRecord
+import com.example.model.ActivityCategory
+import com.example.model.ActivityEvent
+import com.example.model.ActivityEventSource
+import com.example.model.AppClassificationRule
 import com.example.model.CompanionMessage
 import com.example.model.CompanionMood
+import com.example.model.DailySummaryRecord
 import com.example.model.DayOfWeekKey
+import com.example.model.DevicePlatform
 import com.example.model.FocusOutcome
+import com.example.model.FocusSessionStatus
 import com.example.model.MessageSender
 import com.example.model.MessageType
+import com.example.model.NotificationIntensity
+import com.example.model.PersonalityIntensity
 import com.example.model.StudyLog
 import com.example.model.StudySubject
 import com.example.model.StudyTopic
@@ -40,6 +50,11 @@ class StudyRepository(
             context.applicationContext.getString(R.string.firestore_database_id)
         )
     )
+
+    companion object {
+        const val DEFAULT_COMPANION_NAME = "NOVA"
+        const val LEGACY_COMPANION_NAME = "Sprout"
+    }
 
     private fun requireUserId(): String {
         return auth.currentUser?.uid
@@ -91,6 +106,7 @@ class StudyRepository(
         emitAll(
             db.collection("users").document(userId).collection("subjects")
                 .orderBy("createdAt", Query.Direction.ASCENDING)
+                .limit(50)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
@@ -110,6 +126,7 @@ class StudyRepository(
         emitAll(
             db.collection("users").document(userId).collection("topics")
                 .orderBy("createdAt", Query.Direction.ASCENDING)
+                .limit(250)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
@@ -129,6 +146,7 @@ class StudyRepository(
         emitAll(
             db.collection("users").document(userId).collection("studyLogs")
                 .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(250)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
@@ -148,6 +166,7 @@ class StudyRepository(
         emitAll(
             db.collection("users").document(userId).collection("companionMessages")
                 .orderBy("createdAt", Query.Direction.ASCENDING)
+                .limit(100)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
@@ -157,6 +176,46 @@ class StudyRepository(
                 }
                 .catch { error ->
                     unwrapAndLogError<List<CompanionMessage>>(userId, path, OperationType.LIST, error)
+                }
+        )
+    }
+
+    fun observeActivityEvents(userId: String): Flow<List<ActivityEvent>> = flow {
+        require(userId.isNotBlank()) { "User ID must not be blank" }
+        val path = "users/$userId/activityEvents"
+        emitAll(
+            db.collection("users").document(userId).collection("activityEvents")
+                .orderBy("startedAt", Query.Direction.DESCENDING)
+                .limit(250)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        ActivityEvent::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    unwrapAndLogError<List<ActivityEvent>>(userId, path, OperationType.LIST, error)
+                }
+        )
+    }
+
+    fun observeAppRules(userId: String): Flow<List<AppClassificationRule>> = flow {
+        require(userId.isNotBlank()) { "User ID must not be blank" }
+        val path = "users/$userId/appRules"
+        emitAll(
+            db.collection("users").document(userId).collection("appRules")
+                .orderBy("displayLabel", Query.Direction.ASCENDING)
+                .limit(100)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        AppClassificationRule::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    unwrapAndLogError<List<AppClassificationRule>>(userId, path, OperationType.LIST, error)
                 }
         )
     }
@@ -173,7 +232,7 @@ class StudyRepository(
                 val payload = mapOf(
                     "userId" to activeUid,
                     "displayName" to safeName,
-                    "companionName" to "Sprout",
+                    "companionName" to DEFAULT_COMPANION_NAME,
                     "dailyTargetMinutes" to 120L,
                     "weeklyTargetHours" to 14L,
                     "nightlyCheckInHour" to 20L,
@@ -181,10 +240,30 @@ class StudyRepository(
                     "focusReminderEnabled" to true,
                     "appBlockHookEnabled" to false,
                     "activityMonitorHookEnabled" to false,
+                    "personalityIntensity" to PersonalityIntensity.PLAYFUL.name,
+                    "notificationIntensity" to NotificationIntensity.BALANCED.name,
+                    "morningReminderHour" to 8L,
+                    "quietHoursStartHour" to 22L,
+                    "quietHoursEndHour" to 7L,
+                    "weeklyReportEnabled" to true,
+                    "distractionAlertsEnabled" to true,
+                    "reducedMotionEnabled" to false,
+                    "aiDailyCallLimit" to 20L,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 docRef.set(payload).await()
+            } else {
+                // Automatic migration: preserve custom companion names, upgrade uncustomized "Sprout" -> "NOVA"
+                val existingCompanion = snapshot.getString("companionName").orEmpty().trim()
+                if (existingCompanion.isBlank() || existingCompanion.equals(LEGACY_COMPANION_NAME, ignoreCase = true)) {
+                    docRef.update(
+                        mapOf(
+                            "companionName" to DEFAULT_COMPANION_NAME,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -204,14 +283,23 @@ class StudyRepository(
         nightlyCheckInMinute: Int,
         focusReminderEnabled: Boolean,
         appBlockHookEnabled: Boolean,
-        activityMonitorHookEnabled: Boolean
+        activityMonitorHookEnabled: Boolean,
+        personalityIntensity: PersonalityIntensity = PersonalityIntensity.PLAYFUL,
+        notificationIntensity: NotificationIntensity = NotificationIntensity.BALANCED,
+        morningReminderHour: Int = 8,
+        quietHoursStartHour: Int = 22,
+        quietHoursEndHour: Int = 7,
+        weeklyReportEnabled: Boolean = true,
+        distractionAlertsEnabled: Boolean = true,
+        reducedMotionEnabled: Boolean = false,
+        aiDailyCallLimit: Int = 20
     ): Result<Unit> {
         val uid = auth.currentUser?.uid
         val path = "users/${uid ?: "unauthenticated"}"
         return try {
             val activeUid = requireUserId()
             val cleanDisplay = displayName.trim().ifBlank { "Learner" }.take(60)
-            val cleanCompanion = companionName.trim().ifBlank { "Sprout" }.take(30)
+            val cleanCompanion = companionName.trim().ifBlank { DEFAULT_COMPANION_NAME }.take(30)
             val clampedDaily = dailyTargetMinutes.coerceIn(15, 720).toLong()
             val clampedWeekly = weeklyTargetHours.coerceIn(1, 84).toLong()
             val clampedHour = nightlyCheckInHour.coerceIn(0, 23).toLong()
@@ -228,6 +316,15 @@ class StudyRepository(
                     "focusReminderEnabled" to focusReminderEnabled,
                     "appBlockHookEnabled" to appBlockHookEnabled,
                     "activityMonitorHookEnabled" to activityMonitorHookEnabled,
+                    "personalityIntensity" to personalityIntensity.name,
+                    "notificationIntensity" to notificationIntensity.name,
+                    "morningReminderHour" to morningReminderHour.coerceIn(4, 12).toLong(),
+                    "quietHoursStartHour" to quietHoursStartHour.coerceIn(0, 23).toLong(),
+                    "quietHoursEndHour" to quietHoursEndHour.coerceIn(0, 23).toLong(),
+                    "weeklyReportEnabled" to weeklyReportEnabled,
+                    "distractionAlertsEnabled" to distractionAlertsEnabled,
+                    "reducedMotionEnabled" to reducedMotionEnabled,
+                    "aiDailyCallLimit" to aiDailyCallLimit.coerceIn(1, 100).toLong(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -385,15 +482,28 @@ class StudyRepository(
         studiedMinutes: Int,
         distractionMinutes: Int,
         focusOutcome: FocusOutcome,
-        reflectionNote: String
+        reflectionNote: String,
+        durationSeconds: Long = studiedMinutes.coerceAtLeast(0) * 60L,
+        source: ActivityEventSource = ActivityEventSource.FOCUS_TIMER,
+        status: FocusSessionStatus = FocusSessionStatus.COMPLETED,
+        sessionId: String = "",
+        deviceId: String = ""
     ): Result<Unit> {
+        if (status == FocusSessionStatus.CANCELLED) {
+            return Result.success(Unit)
+        }
         val uid = auth.currentUser?.uid
         var path = "users/${uid ?: "unauthenticated"}/studyLogs"
         return try {
             val activeUid = requireUserId()
             require(subjectId.isNotBlank()) { "Subject ID is required" }
             val cleanSubjectName = subjectName.trim().ifBlank { "Study Session" }.take(80)
-            val docRef = db.collection("users").document(activeUid).collection("studyLogs").document()
+            val logsCol = db.collection("users").document(activeUid).collection("studyLogs")
+            val docRef = if (sessionId.isNotBlank()) {
+                logsCol.document(sessionId.take(120))
+            } else {
+                logsCol.document()
+            }
             path = docRef.path
             val payload = mapOf(
                 "userId" to activeUid,
@@ -405,6 +515,11 @@ class StudyRepository(
                 "distractionMinutes" to distractionMinutes.coerceIn(0, 360).toLong(),
                 "focusOutcome" to focusOutcome.name,
                 "reflectionNote" to reflectionNote.trim().take(300),
+                "durationSeconds" to durationSeconds.coerceIn(0L, 43200L),
+                "source" to source.name,
+                "status" to status.name,
+                "sessionId" to sessionId.take(120),
+                "deviceId" to deviceId.take(120),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -414,6 +529,285 @@ class StudyRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun upsertDeviceRegistration(
+        deviceId: String,
+        deviceName: String,
+        monitoringEnabled: Boolean,
+        shieldEnabled: Boolean
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid
+        val safeId = deviceId.trim().take(120)
+        val path = "users/${uid ?: "unauthenticated"}/devices/$safeId"
+        return try {
+            val activeUid = requireUserId()
+            require(safeId.isNotBlank()) { "Device ID required" }
+            val docRef = db.collection("users").document(activeUid).collection("devices").document(safeId)
+            val snap = docRef.get().await()
+            if (snap.exists()) {
+                docRef.update(
+                    mapOf(
+                        "deviceName" to deviceName.trim().ifBlank { "Android Tablet" }.take(80),
+                        "monitoringEnabled" to monitoringEnabled,
+                        "shieldEnabled" to shieldEnabled,
+                        "lastSyncAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                docRef.set(
+                    mapOf(
+                        "userId" to activeUid,
+                        "deviceId" to safeId,
+                        "platform" to DevicePlatform.ANDROID.name,
+                        "deviceName" to deviceName.trim().ifBlank { "Android Tablet" }.take(80),
+                        "monitoringEnabled" to monitoringEnabled,
+                        "shieldEnabled" to shieldEnabled,
+                        "lastSyncAt" to FieldValue.serverTimestamp(),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun upsertActiveFocusSession(record: ActiveFocusSessionRecord): Result<Unit> {
+        val uid = auth.currentUser?.uid
+        val safeSessionId = record.sessionId.trim().take(120)
+        val path = "users/${uid ?: "unauthenticated"}/activeSessions/$safeSessionId"
+        return try {
+            val activeUid = requireUserId()
+            require(safeSessionId.isNotBlank()) { "Session ID required" }
+            val docRef = db.collection("users").document(activeUid)
+                .collection("activeSessions").document(safeSessionId)
+            val snap = docRef.get().await()
+            if (snap.exists()) {
+                docRef.update(
+                    mapOf(
+                        "status" to record.status,
+                        "accumulatedSeconds" to record.accumulatedSeconds.coerceIn(0L, 43200L),
+                        "distractionMinutes" to record.distractionMinutes.coerceIn(0L, 360L),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                docRef.set(
+                    mapOf(
+                        "userId" to activeUid,
+                        "sessionId" to safeSessionId,
+                        "subjectId" to record.subjectId.ifBlank { "general_focus" },
+                        "subjectName" to record.subjectName.ifBlank { "Focused Study" }.take(80),
+                        "topicTitle" to record.topicTitle.take(120),
+                        "targetMinutes" to record.targetMinutes.coerceIn(1L, 360L),
+                        "status" to record.status,
+                        "source" to record.source,
+                        "accumulatedSeconds" to record.accumulatedSeconds.coerceIn(0L, 43200L),
+                        "distractionMinutes" to record.distractionMinutes.coerceIn(0L, 360L),
+                        "startedEpochMs" to record.startedEpochMs.coerceAtLeast(0L),
+                        "deviceId" to record.deviceId.take(120),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteActiveFocusSession(sessionId: String): Result<Unit> {
+        val uid = auth.currentUser?.uid
+        val safeId = sessionId.trim().take(120)
+        if (safeId.isBlank()) return Result.success(Unit)
+        val path = "users/${uid ?: "unauthenticated"}/activeSessions/$safeId"
+        return try {
+            val activeUid = requireUserId()
+            db.collection("users").document(activeUid)
+                .collection("activeSessions").document(safeId)
+                .delete()
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveActivityEventsBatch(events: List<ActivityEvent>): Result<Int> {
+        if (events.isEmpty()) return Result.success(0)
+        val uid = auth.currentUser?.uid
+        val path = "users/${uid ?: "unauthenticated"}/activityEvents"
+        return try {
+            val activeUid = requireUserId()
+            val col = db.collection("users").document(activeUid).collection("activityEvents")
+            var written = 0
+            events.chunked(20).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { ev ->
+                    val safeApp = ev.applicationIdentifier.replace(Regex("[^a-zA-Z0-9_\\-.]"), "_").take(64)
+                    val safeDev = ev.deviceId.replace(Regex("[^a-zA-Z0-9_\\-.]"), "_").take(32)
+                    val docId = ev.id.ifBlank { "${safeDev}_${ev.dateKey}_${ev.startedAt}_${safeApp}" }.take(120)
+                    val ref = col.document(docId)
+                    batch.set(
+                        ref,
+                        mapOf(
+                            "userId" to activeUid,
+                            "deviceId" to ev.deviceId.take(120),
+                            "platform" to ev.platform,
+                            "applicationIdentifier" to ev.applicationIdentifier.take(160),
+                            "domain" to ev.domain.take(160),
+                            "activityCategory" to ev.activityCategory,
+                            "dateKey" to ev.dateKey,
+                            "startedAt" to ev.startedAt.coerceAtLeast(0L),
+                            "endedAt" to ev.endedAt.coerceAtLeast(ev.startedAt),
+                            "durationSeconds" to ev.durationSeconds.coerceIn(1L, 86400L),
+                            "eventSource" to ev.eventSource,
+                            "sessionId" to ev.sessionId.take(120),
+                            "syncTimestamp" to FieldValue.serverTimestamp(),
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    written++
+                }
+                batch.commit().await()
+            }
+            Result.success(written)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun upsertAppRule(
+        packageOrDomain: String,
+        displayLabel: String,
+        platform: DevicePlatform,
+        category: ActivityCategory,
+        shieldBlocked: Boolean
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid
+        val cleanPkg = packageOrDomain.trim().lowercase().take(160)
+        val ruleId = "${platform.name.lowercase()}_${cleanPkg.replace(Regex("[^a-zA-Z0-9_\\-.]"), "_")}".take(120)
+        val path = "users/${uid ?: "unauthenticated"}/appRules/$ruleId"
+        return try {
+            val activeUid = requireUserId()
+            require(cleanPkg.isNotBlank()) { "Package or domain cannot be blank" }
+            val docRef = db.collection("users").document(activeUid).collection("appRules").document(ruleId)
+            val snap = docRef.get().await()
+            val cleanLabel = displayLabel.trim().ifBlank { cleanPkg }.take(80)
+            if (snap.exists()) {
+                docRef.update(
+                    mapOf(
+                        "displayLabel" to cleanLabel,
+                        "category" to category.name,
+                        "shieldBlocked" to shieldBlocked,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                docRef.set(
+                    mapOf(
+                        "userId" to activeUid,
+                        "packageOrDomain" to cleanPkg,
+                        "displayLabel" to cleanLabel,
+                        "platform" to platform.name,
+                        "category" to category.name,
+                        "shieldBlocked" to shieldBlocked,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteAppRule(ruleId: String): Result<Unit> {
+        val uid = auth.currentUser?.uid
+        val path = "users/${uid ?: "unauthenticated"}/appRules/$ruleId"
+        return try {
+            val activeUid = requireUserId()
+            require(ruleId.isNotBlank()) { "Rule ID required" }
+            db.collection("users").document(activeUid)
+                .collection("appRules").document(ruleId)
+                .delete()
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun upsertDailySummary(summary: DailySummaryRecord): Result<Unit> {
+        val uid = auth.currentUser?.uid
+        val path = "users/${uid ?: "unauthenticated"}/dailySummaries/${summary.dateKey}"
+        return try {
+            val activeUid = requireUserId()
+            val docRef = db.collection("users").document(activeUid)
+                .collection("dailySummaries").document(summary.dateKey)
+            val snap = docRef.get().await()
+            if (snap.exists()) {
+                docRef.update(
+                    mapOf(
+                        "verifiedFocusSeconds" to summary.verifiedFocusSeconds.coerceIn(0L, 86400L),
+                        "manualStudySeconds" to summary.manualStudySeconds.coerceIn(0L, 86400L),
+                        "deviceActivityStudySeconds" to summary.deviceActivityStudySeconds.coerceIn(0L, 86400L),
+                        "distractionSeconds" to summary.distractionSeconds.coerceIn(0L, 86400L),
+                        "completedTopics" to summary.completedTopics.coerceIn(0L, 500L),
+                        "targetMinutes" to summary.targetMinutes.coerceIn(15L, 720L),
+                        "targetMet" to summary.targetMet,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                docRef.set(
+                    mapOf(
+                        "userId" to activeUid,
+                        "dateKey" to summary.dateKey,
+                        "verifiedFocusSeconds" to summary.verifiedFocusSeconds.coerceIn(0L, 86400L),
+                        "manualStudySeconds" to summary.manualStudySeconds.coerceIn(0L, 86400L),
+                        "deviceActivityStudySeconds" to summary.deviceActivityStudySeconds.coerceIn(0L, 86400L),
+                        "distractionSeconds" to summary.distractionSeconds.coerceIn(0L, 86400L),
+                        "completedTopics" to summary.completedTopics.coerceIn(0L, 500L),
+                        "targetMinutes" to summary.targetMinutes.coerceIn(15L, 720L),
+                        "targetMet" to summary.targetMet,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
             Result.failure(e)
         }
     }
@@ -458,12 +852,12 @@ class StudyRepository(
         return try {
             val activeUid = requireUserId()
             if (messageIds.isEmpty()) return Result.success(Unit)
-            val batch = db.batch()
             val col = db.collection("users").document(activeUid).collection("companionMessages")
-            messageIds.forEach { id ->
-                if (id.isNotBlank()) batch.delete(col.document(id))
+            messageIds.filter { it.isNotBlank() }.chunked(200).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { id -> batch.delete(col.document(id)) }
+                batch.commit().await()
             }
-            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

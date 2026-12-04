@@ -1,0 +1,20 @@
+{
+  "device_id": "windows_pc_01",
+  "device_name": "Windows Study PC",
+  "firebase_project_id": "YOUR_FIREBASE_PROJECT_ID",
+  "firestore_database_id": "YOUR_FIRESTORE_DATABASE_ID",
+  "user_id": "YOUR_FIREBASE_AUTH_UID",
+  "firebase_id_token": "YOUR_SHORT_LIVED_FIREBASE_ID_TOKEN",
+  "poll_interval_seconds": 5,
+  "sync_interval_seconds": 300,
+  "monitoring_enabled": true,
+  "focus_shield_active": false,
+  "rules": {
+    "obsidian.exe": "STUDY",
+    "anki.exe": "STUDY",
+    "code.exe": "PRODUCTIVE",
+    "winword.exe": "PRODUCTIVE",
+    "steam.exe": "BLOCKED",
+    "discord.exe": "DISTRACTION"
+  }
+}

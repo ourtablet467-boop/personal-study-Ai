@@ -204,6 +204,8 @@ private fun HomeCompanionHeroCard(
                 SproutMascot(
                     mood = displayedMood,
                     size = 112.dp,
+                    reducedMotion = data.profile.reducedMotionEnabled,
+                    companionName = data.profile.companionName,
                     modifier = Modifier
                         .clip(MaterialTheme.shapes.medium)
                         .clickable(onClick = onCycleMascotMood)

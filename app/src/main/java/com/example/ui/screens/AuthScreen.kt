@@ -90,7 +90,8 @@ fun AuthScreen(
                 ) {
                     SproutMascot(
                         mood = CompanionMood.HAPPY,
-                        size = 128.dp
+                        size = 128.dp,
+                        companionName = "NOVA"
                     )
 
                     Text(
@@ -100,7 +101,7 @@ fun AuthScreen(
                     )
 
                     Text(
-                        text = "Your calm, playful academic accountability companion.",
+                        text = "Meet NOVA, your calm, playful academic accountability companion.",
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center

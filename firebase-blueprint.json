@@ -2,303 +2,215 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Personal study preferences, daily/weekly goals, and companion settings.",
+      "description": "Personal study preferences, NOVA personality intensity, notification rules, and cross-device settings.",
       "type": "object",
       "properties": {
-        "userId": {
-          "type": "string",
-          "description": "Authenticated Firebase user UID."
-        },
-        "displayName": {
-          "type": "string",
-          "description": "Learner display name used for greetings."
-        },
-        "companionName": {
-          "type": "string",
-          "description": "Custom name for the AI study companion."
-        },
-        "dailyTargetMinutes": {
-          "type": "integer",
-          "description": "Daily study goal in minutes."
-        },
-        "weeklyTargetHours": {
-          "type": "integer",
-          "description": "Weekly study goal in hours."
-        },
-        "nightlyCheckInHour": {
-          "type": "integer",
-          "description": "Preferred hour (0-23) for nightly check-in."
-        },
-        "nightlyCheckInMinute": {
-          "type": "integer",
-          "description": "Preferred minute (0-59) for nightly check-in."
-        },
-        "focusReminderEnabled": {
-          "type": "boolean",
-          "description": "Whether study reminder scheduling hook is enabled."
-        },
-        "appBlockHookEnabled": {
-          "type": "boolean",
-          "description": "Whether future app-blocking integration hook is enabled."
-        },
-        "activityMonitorHookEnabled": {
-          "type": "boolean",
-          "description": "Whether future activity monitoring hook is enabled."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server creation timestamp (FieldValue.serverTimestamp())."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server update timestamp (FieldValue.serverTimestamp())."
-        }
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "companionName": { "type": "string" },
+        "dailyTargetMinutes": { "type": "integer" },
+        "weeklyTargetHours": { "type": "integer" },
+        "nightlyCheckInHour": { "type": "integer" },
+        "nightlyCheckInMinute": { "type": "integer" },
+        "focusReminderEnabled": { "type": "boolean" },
+        "appBlockHookEnabled": { "type": "boolean" },
+        "activityMonitorHookEnabled": { "type": "boolean" },
+        "personalityIntensity": { "type": "string", "enum": ["GENTLE", "PLAYFUL", "STRICT"] },
+        "notificationIntensity": { "type": "string", "enum": ["LIGHT", "BALANCED", "FIRM"] },
+        "morningReminderHour": { "type": "integer" },
+        "quietHoursStartHour": { "type": "integer" },
+        "quietHoursEndHour": { "type": "integer" },
+        "weeklyReportEnabled": { "type": "boolean" },
+        "distractionAlertsEnabled": { "type": "boolean" },
+        "reducedMotionEnabled": { "type": "boolean" },
+        "aiDailyCallLimit": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
-        "userId",
-        "displayName",
-        "companionName",
-        "dailyTargetMinutes",
-        "weeklyTargetHours",
-        "nightlyCheckInHour",
-        "nightlyCheckInMinute",
-        "focusReminderEnabled",
-        "appBlockHookEnabled",
-        "activityMonitorHookEnabled",
-        "createdAt",
-        "updatedAt"
+        "userId", "displayName", "companionName", "dailyTargetMinutes",
+        "weeklyTargetHours", "nightlyCheckInHour", "nightlyCheckInMinute",
+        "focusReminderEnabled", "appBlockHookEnabled", "activityMonitorHookEnabled",
+        "createdAt", "updatedAt"
       ]
     },
     "StudySubject": {
       "title": "StudySubject",
-      "description": "Academic subject in the user's weekly study plan.",
+      "description": "Academic subject in the weekly study plan.",
       "type": "object",
       "properties": {
-        "userId": {
-          "type": "string",
-          "description": "Owner Firebase UID."
-        },
-        "name": {
-          "type": "string",
-          "description": "Subject title."
-        },
-        "colorIndex": {
-          "type": "integer",
-          "description": "Index into the app accent color palette."
-        },
-        "weeklyTargetHours": {
-          "type": "number",
-          "description": "Assigned weekly study hours for this subject."
-        },
-        "plannedDays": {
-          "type": "array",
-          "description": "Days of the week (MON..SUN) assigned to this subject."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server creation timestamp."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server update timestamp."
-        }
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "colorIndex": { "type": "integer" },
+        "weeklyTargetHours": { "type": "number" },
+        "plannedDays": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": [
-        "userId",
-        "name",
-        "colorIndex",
-        "weeklyTargetHours",
-        "plannedDays",
-        "createdAt",
-        "updatedAt"
-      ]
+      "required": ["userId", "name", "colorIndex", "weeklyTargetHours", "plannedDays", "createdAt", "updatedAt"]
     },
     "StudyTopic": {
       "title": "StudyTopic",
       "description": "Chapter and topic item within a study subject.",
       "type": "object",
       "properties": {
-        "userId": {
-          "type": "string",
-          "description": "Owner Firebase UID."
-        },
-        "subjectId": {
-          "type": "string",
-          "description": "Parent StudySubject document ID."
-        },
-        "chapterTitle": {
-          "type": "string",
-          "description": "Chapter or module name."
-        },
-        "topicTitle": {
-          "type": "string",
-          "description": "Specific topic or task title."
-        },
-        "dayOfWeek": {
-          "type": "string",
-          "enum": ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"],
-          "description": "Scheduled day of the week."
-        },
-        "estimatedMinutes": {
-          "type": "integer",
-          "description": "Estimated study duration in minutes."
-        },
-        "completed": {
-          "type": "boolean",
-          "description": "Whether the topic has been completed."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server creation timestamp."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server update timestamp."
-        }
+        "userId": { "type": "string" },
+        "subjectId": { "type": "string" },
+        "chapterTitle": { "type": "string" },
+        "topicTitle": { "type": "string" },
+        "dayOfWeek": { "type": "string", "enum": ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"] },
+        "estimatedMinutes": { "type": "integer" },
+        "completed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": [
-        "userId",
-        "subjectId",
-        "chapterTitle",
-        "topicTitle",
-        "dayOfWeek",
-        "estimatedMinutes",
-        "completed",
-        "createdAt",
-        "updatedAt"
-      ]
+      "required": ["userId", "subjectId", "chapterTitle", "topicTitle", "dayOfWeek", "estimatedMinutes", "completed", "createdAt", "updatedAt"]
     },
     "StudyLog": {
       "title": "StudyLog",
-      "description": "Recorded focus session or manual study log with distraction tracking.",
+      "description": "Recorded focus session or manual study log with source and status.",
       "type": "object",
       "properties": {
-        "userId": {
-          "type": "string",
-          "description": "Owner Firebase UID."
-        },
-        "subjectId": {
-          "type": "string",
-          "description": "Subject document ID."
-        },
-        "subjectName": {
-          "type": "string",
-          "description": "Denormalized subject name at time of session."
-        },
-        "topicTitle": {
-          "type": "string",
-          "description": "Optional topic studied during this session."
-        },
-        "dateKey": {
-          "type": "string",
-          "description": "ISO local date (YYYY-MM-DD)."
-        },
-        "studiedMinutes": {
-          "type": "integer",
-          "description": "Actual focused study minutes."
-        },
-        "distractionMinutes": {
-          "type": "integer",
-          "description": "Recorded distraction minutes during session."
-        },
-        "focusOutcome": {
-          "type": "string",
-          "enum": ["COMPLETED", "INTERRUPTED", "SETBACK"],
-          "description": "Outcome classification for historical progress and setbacks."
-        },
-        "reflectionNote": {
-          "type": "string",
-          "description": "Brief learner note on progress or setback."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server creation timestamp."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server update timestamp."
-        }
+        "userId": { "type": "string" },
+        "subjectId": { "type": "string" },
+        "subjectName": { "type": "string" },
+        "topicTitle": { "type": "string" },
+        "dateKey": { "type": "string" },
+        "studiedMinutes": { "type": "integer" },
+        "distractionMinutes": { "type": "integer" },
+        "focusOutcome": { "type": "string", "enum": ["COMPLETED", "INTERRUPTED", "SETBACK"] },
+        "reflectionNote": { "type": "string" },
+        "durationSeconds": { "type": "integer" },
+        "source": { "type": "string", "enum": ["FOCUS_TIMER", "MANUAL", "ANDROID_USAGE", "WINDOWS_AGENT", "BROWSER_EXTENSION"] },
+        "status": { "type": "string", "enum": ["ACTIVE", "PAUSED", "COMPLETED", "INTERRUPTED", "CANCELLED"] },
+        "sessionId": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": [
-        "userId",
-        "subjectId",
-        "subjectName",
-        "topicTitle",
-        "dateKey",
-        "studiedMinutes",
-        "distractionMinutes",
-        "focusOutcome",
-        "reflectionNote",
-        "createdAt",
-        "updatedAt"
-      ]
+      "required": ["userId", "subjectId", "subjectName", "topicTitle", "dateKey", "studiedMinutes", "distractionMinutes", "focusOutcome", "reflectionNote", "createdAt", "updatedAt"]
     },
     "CompanionMessage": {
       "title": "CompanionMessage",
-      "description": "Conversation message with the AI study companion.",
+      "description": "Conversation message with NOVA.",
       "type": "object",
       "properties": {
-        "userId": {
-          "type": "string",
-          "description": "Owner Firebase UID."
-        },
-        "sender": {
-          "type": "string",
-          "enum": ["USER", "COMPANION"],
-          "description": "Message author role."
-        },
-        "message": {
-          "type": "string",
-          "description": "Message text content."
-        },
-        "mood": {
-          "type": "string",
-          "enum": ["IDLE", "HAPPY", "THINKING", "DISAPPOINTED", "SLEEPING", "CELEBRATING"],
-          "description": "Companion expression associated with this message."
-        },
-        "messageType": {
-          "type": "string",
-          "enum": ["CHAT", "CHECK_IN", "MOTIVATION"],
-          "description": "Interaction type."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server creation timestamp."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server update timestamp."
-        }
+        "userId": { "type": "string" },
+        "sender": { "type": "string", "enum": ["USER", "COMPANION"] },
+        "message": { "type": "string" },
+        "mood": { "type": "string", "enum": ["IDLE", "HAPPY", "THINKING", "FOCUSED", "DISAPPOINTED", "SLEEPING", "CELEBRATING", "WORRIED", "MOTIVATING"] },
+        "messageType": { "type": "string", "enum": ["CHAT", "CHECK_IN", "MOTIVATION", "INTERVENTION", "WEEKLY_ANALYSIS"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": [
-        "userId",
-        "sender",
-        "message",
-        "mood",
-        "messageType",
-        "createdAt",
-        "updatedAt"
-      ]
+      "required": ["userId", "sender", "message", "mood", "messageType", "createdAt", "updatedAt"]
+    },
+    "DeviceRegistration": {
+      "title": "DeviceRegistration",
+      "description": "Registered Android, Windows, or Browser device.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "platform": { "type": "string", "enum": ["ANDROID", "WINDOWS", "BROWSER"] },
+        "deviceName": { "type": "string" },
+        "monitoringEnabled": { "type": "boolean" },
+        "shieldEnabled": { "type": "boolean" },
+        "lastSyncAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "deviceId", "platform", "deviceName", "monitoringEnabled", "shieldEnabled", "lastSyncAt", "createdAt", "updatedAt"]
+    },
+    "ActivityEvent": {
+      "title": "ActivityEvent",
+      "description": "Common cross-device aggregated activity summary event.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "platform": { "type": "string", "enum": ["ANDROID", "WINDOWS", "BROWSER"] },
+        "applicationIdentifier": { "type": "string" },
+        "domain": { "type": "string" },
+        "activityCategory": { "type": "string", "enum": ["STUDY", "PRODUCTIVE", "NEUTRAL", "DISTRACTION", "BLOCKED"] },
+        "dateKey": { "type": "string" },
+        "startedAt": { "type": "integer" },
+        "endedAt": { "type": "integer" },
+        "durationSeconds": { "type": "integer" },
+        "eventSource": { "type": "string", "enum": ["FOCUS_TIMER", "MANUAL", "ANDROID_USAGE", "WINDOWS_AGENT", "BROWSER_EXTENSION"] },
+        "sessionId": { "type": "string" },
+        "syncTimestamp": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "deviceId", "platform", "applicationIdentifier", "domain", "activityCategory", "dateKey", "startedAt", "endedAt", "durationSeconds", "eventSource", "sessionId", "syncTimestamp", "createdAt", "updatedAt"]
+    },
+    "AppClassificationRule": {
+      "title": "AppClassificationRule",
+      "description": "User-defined app or domain classification and Focus Shield blocking rule.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "packageOrDomain": { "type": "string" },
+        "displayLabel": { "type": "string" },
+        "platform": { "type": "string", "enum": ["ANDROID", "WINDOWS", "BROWSER"] },
+        "category": { "type": "string", "enum": ["STUDY", "PRODUCTIVE", "NEUTRAL", "DISTRACTION", "BLOCKED"] },
+        "shieldBlocked": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "packageOrDomain", "displayLabel", "platform", "category", "shieldBlocked", "createdAt", "updatedAt"]
+    },
+    "ActiveFocusSessionRecord": {
+      "title": "ActiveFocusSessionRecord",
+      "description": "Cross-device synced focus session state.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "sessionId": { "type": "string" },
+        "subjectId": { "type": "string" },
+        "subjectName": { "type": "string" },
+        "topicTitle": { "type": "string" },
+        "targetMinutes": { "type": "integer" },
+        "status": { "type": "string", "enum": ["ACTIVE", "PAUSED", "COMPLETED", "INTERRUPTED", "CANCELLED"] },
+        "source": { "type": "string", "enum": ["FOCUS_TIMER", "MANUAL", "ANDROID_USAGE", "WINDOWS_AGENT", "BROWSER_EXTENSION"] },
+        "accumulatedSeconds": { "type": "integer" },
+        "distractionMinutes": { "type": "integer" },
+        "startedEpochMs": { "type": "integer" },
+        "deviceId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "sessionId", "subjectId", "subjectName", "topicTitle", "targetMinutes", "status", "source", "accumulatedSeconds", "distractionMinutes", "startedEpochMs", "deviceId", "createdAt", "updatedAt"]
+    },
+    "DailySummaryRecord": {
+      "title": "DailySummaryRecord",
+      "description": "Daily aggregated academic summary.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "dateKey": { "type": "string" },
+        "verifiedFocusSeconds": { "type": "integer" },
+        "manualStudySeconds": { "type": "integer" },
+        "deviceActivityStudySeconds": { "type": "integer" },
+        "distractionSeconds": { "type": "integer" },
+        "completedTopics": { "type": "integer" },
+        "targetMinutes": { "type": "integer" },
+        "targetMet": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "dateKey", "verifiedFocusSeconds", "manualStudySeconds", "deviceActivityStudySeconds", "distractionSeconds", "completedTopics", "targetMinutes", "targetMet", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "User profile and study companion preferences."
+      "description": "User profile and NOVA companion preferences."
     },
     "/users/{userId}/subjects/{subjectId}": {
       "schema": { "$ref": "#/entities/StudySubject" },
-      "description": "Subjects in the user's weekly study plan."
+      "description": "Subjects in the weekly study plan."
     },
     "/users/{userId}/topics/{topicId}": {
       "schema": { "$ref": "#/entities/StudyTopic" },
@@ -306,11 +218,31 @@
     },
     "/users/{userId}/studyLogs/{logId}": {
       "schema": { "$ref": "#/entities/StudyLog" },
-      "description": "Actual logged study sessions, distractions, and setbacks."
+      "description": "Recorded focus sessions and manual study logs."
     },
     "/users/{userId}/companionMessages/{messageId}": {
       "schema": { "$ref": "#/entities/CompanionMessage" },
-      "description": "AI Companion chat and nightly check-in history."
+      "description": "NOVA conversation and check-in history."
+    },
+    "/users/{userId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/DeviceRegistration" },
+      "description": "Registered Android, Windows, and Browser clients."
+    },
+    "/users/{userId}/activityEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/ActivityEvent" },
+      "description": "Cross-device aggregated activity events."
+    },
+    "/users/{userId}/appRules/{ruleId}": {
+      "schema": { "$ref": "#/entities/AppClassificationRule" },
+      "description": "App and website classification and Focus Shield rules."
+    },
+    "/users/{userId}/activeSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/ActiveFocusSessionRecord" },
+      "description": "Active and recent cross-device focus session state."
+    },
+    "/users/{userId}/dailySummaries/{dateKey}": {
+      "schema": { "$ref": "#/entities/DailySummaryRecord" },
+      "description": "Daily aggregated progress summaries."
     }
   }
 }

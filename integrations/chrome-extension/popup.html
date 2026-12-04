@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Sprout NOVA Companion</title>
+  <style>
+    body { font-family: system-ui, sans-serif; width: 300px; margin: 0; padding: 16px; background: #F7FAF8; color: #1A241E; }
+    h1 { font-size: 16px; margin: 0 0 6px; color: #2E7D5B; }
+    p { font-size: 12px; color: #4E5F54; margin: 4px 0; }
+    .card { background: #fff; border: 1px solid #D9E6DF; border-radius: 12px; padding: 12px; margin: 10px 0; }
+    button { width: 100%; padding: 9px 12px; border: none; border-radius: 8px; font-weight: 600; cursor: pointer; margin-top: 6px; }
+    .primary { background: #2E7D5B; color: #fff; }
+    .secondary { background: #E4EFE9; color: #1A241E; }
+  </style>
+</head>
+<body>
+  <h1>Sprout • NOVA Browser</h1>
+  <p id="statusLine">Loading summary...</p>
+  <div class="card">
+    <p><strong>Today Study/Productive:</strong> <span id="studyMin">0m</span></p>
+    <p><strong>Today Distractions:</strong> <span id="distractMin">0m</span></p>
+  </div>
+  <button id="toggleShield" class="primary">Toggle Focus Shield</button>
+  <button id="togglePause" class="secondary">Pause Tracking</button>
+  <button id="syncNow" class="secondary">Sync to Firestore Now</button>
+  <button id="openOptions" class="secondary">Connection & Rules Settings</button>
+  <script src="popup.js"></script>
+</body>
+</html>

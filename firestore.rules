@@ -14,7 +14,7 @@ service cloud.firestore {
     }
 
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-\\.]+$');
     }
 
     function incoming() {
@@ -25,8 +25,24 @@ service cloud.firestore {
       return resource.data;
     }
 
-    function isValidDayOfWeek(day) {
-      return day in ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];
+    function isValidDateKey(key) {
+      return key is string && key.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidPlatform(p) {
+      return p in ['ANDROID', 'WINDOWS', 'BROWSER'];
+    }
+
+    function isValidEventSource(src) {
+      return src in ['FOCUS_TIMER', 'MANUAL', 'ANDROID_USAGE', 'WINDOWS_AGENT', 'BROWSER_EXTENSION'];
+    }
+
+    function isValidSessionStatus(st) {
+      return st in ['ACTIVE', 'PAUSED', 'COMPLETED', 'INTERRUPTED', 'CANCELLED'];
+    }
+
+    function isValidCategory(cat) {
+      return cat in ['STUDY', 'PRODUCTIVE', 'NEUTRAL', 'DISTRACTION', 'BLOCKED'];
     }
 
     function isValidUserProfile(data) {
@@ -39,7 +55,16 @@ service cloud.firestore {
              data.nightlyCheckInMinute is int && data.nightlyCheckInMinute >= 0 && data.nightlyCheckInMinute <= 59 &&
              data.focusReminderEnabled is bool &&
              data.appBlockHookEnabled is bool &&
-             data.activityMonitorHookEnabled is bool;
+             data.activityMonitorHookEnabled is bool &&
+             (!('personalityIntensity' in data) || (data.personalityIntensity in ['GENTLE', 'PLAYFUL', 'STRICT'])) &&
+             (!('notificationIntensity' in data) || (data.notificationIntensity in ['LIGHT', 'BALANCED', 'FIRM'])) &&
+             (!('morningReminderHour' in data) || (data.morningReminderHour is int && data.morningReminderHour >= 4 && data.morningReminderHour <= 12)) &&
+             (!('quietHoursStartHour' in data) || (data.quietHoursStartHour is int && data.quietHoursStartHour >= 0 && data.quietHoursStartHour <= 23)) &&
+             (!('quietHoursEndHour' in data) || (data.quietHoursEndHour is int && data.quietHoursEndHour >= 0 && data.quietHoursEndHour <= 23)) &&
+             (!('weeklyReportEnabled' in data) || data.weeklyReportEnabled is bool) &&
+             (!('distractionAlertsEnabled' in data) || data.distractionAlertsEnabled is bool) &&
+             (!('reducedMotionEnabled' in data) || data.reducedMotionEnabled is bool) &&
+             (!('aiDailyCallLimit' in data) || (data.aiDailyCallLimit is int && data.aiDailyCallLimit >= 1 && data.aiDailyCallLimit <= 100));
     }
 
     function isValidStudySubject(data) {
@@ -48,7 +73,7 @@ service cloud.firestore {
              data.colorIndex is int && data.colorIndex >= 0 && data.colorIndex <= 5 &&
              data.weeklyTargetHours is number && data.weeklyTargetHours >= 0.5 && data.weeklyTargetHours <= 60 &&
              data.plannedDays is list && data.plannedDays.size() <= 7 &&
-             (data.plannedDays.size() == 0 || isValidDayOfWeek(data.plannedDays[0]));
+             data.plannedDays.hasOnly(['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN']);
     }
 
     function isValidStudyTopic(data) {
@@ -56,7 +81,7 @@ service cloud.firestore {
              isValidId(data.subjectId) &&
              data.chapterTitle is string && data.chapterTitle.size() <= 100 &&
              data.topicTitle is string && data.topicTitle.size() >= 1 && data.topicTitle.size() <= 120 &&
-             isValidDayOfWeek(data.dayOfWeek) &&
+             data.dayOfWeek in ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'] &&
              data.estimatedMinutes is int && data.estimatedMinutes >= 5 && data.estimatedMinutes <= 480 &&
              data.completed is bool;
     }
@@ -66,19 +91,87 @@ service cloud.firestore {
              isValidId(data.subjectId) &&
              data.subjectName is string && data.subjectName.size() >= 1 && data.subjectName.size() <= 80 &&
              data.topicTitle is string && data.topicTitle.size() <= 120 &&
-             data.dateKey is string && data.dateKey.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+             isValidDateKey(data.dateKey) &&
              data.studiedMinutes is int && data.studiedMinutes >= 0 && data.studiedMinutes <= 720 &&
              data.distractionMinutes is int && data.distractionMinutes >= 0 && data.distractionMinutes <= 360 &&
              data.focusOutcome in ['COMPLETED', 'INTERRUPTED', 'SETBACK'] &&
-             data.reflectionNote is string && data.reflectionNote.size() <= 300;
+             data.reflectionNote is string && data.reflectionNote.size() <= 300 &&
+             (!('durationSeconds' in data) || (data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 43200)) &&
+             (!('source' in data) || isValidEventSource(data.source)) &&
+             (!('status' in data) || isValidSessionStatus(data.status)) &&
+             (!('sessionId' in data) || (data.sessionId is string && data.sessionId.size() <= 128)) &&
+             (!('deviceId' in data) || (data.deviceId is string && data.deviceId.size() <= 128));
     }
 
     function isValidCompanionMessage(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.sender in ['USER', 'COMPANION'] &&
              data.message is string && data.message.size() >= 1 && data.message.size() <= 4000 &&
-             data.mood in ['IDLE', 'HAPPY', 'THINKING', 'DISAPPOINTED', 'SLEEPING', 'CELEBRATING'] &&
-             data.messageType in ['CHAT', 'CHECK_IN', 'MOTIVATION'];
+             data.mood in ['IDLE', 'HAPPY', 'THINKING', 'FOCUSED', 'DISAPPOINTED', 'SLEEPING', 'CELEBRATING', 'WORRIED', 'MOTIVATING'] &&
+             data.messageType in ['CHAT', 'CHECK_IN', 'MOTIVATION', 'INTERVENTION', 'WEEKLY_ANALYSIS'];
+    }
+
+    function isValidDeviceRegistration(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             isValidId(data.deviceId) &&
+             isValidPlatform(data.platform) &&
+             data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 80 &&
+             data.monitoringEnabled is bool &&
+             data.shieldEnabled is bool &&
+             data.lastSyncAt is timestamp && data.lastSyncAt <= request.time;
+    }
+
+    function isValidActivityEvent(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             isValidId(data.deviceId) &&
+             isValidPlatform(data.platform) &&
+             data.applicationIdentifier is string && data.applicationIdentifier.size() <= 160 &&
+             data.domain is string && data.domain.size() <= 160 &&
+             (data.applicationIdentifier.size() > 0 || data.domain.size() > 0) &&
+             isValidCategory(data.activityCategory) &&
+             isValidDateKey(data.dateKey) &&
+             data.startedAt is int && data.startedAt >= 0 &&
+             data.endedAt is int && data.endedAt >= data.startedAt &&
+             data.durationSeconds is int && data.durationSeconds >= 1 && data.durationSeconds <= 86400 &&
+             isValidEventSource(data.eventSource) &&
+             data.sessionId is string && data.sessionId.size() <= 128 &&
+             data.syncTimestamp is timestamp && data.syncTimestamp <= request.time;
+    }
+
+    function isValidAppRule(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.packageOrDomain is string && data.packageOrDomain.size() >= 1 && data.packageOrDomain.size() <= 160 &&
+             data.displayLabel is string && data.displayLabel.size() >= 1 && data.displayLabel.size() <= 80 &&
+             isValidPlatform(data.platform) &&
+             isValidCategory(data.category) &&
+             data.shieldBlocked is bool;
+    }
+
+    function isValidActiveSession(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             isValidId(data.sessionId) &&
+             isValidId(data.subjectId) &&
+             data.subjectName is string && data.subjectName.size() >= 1 && data.subjectName.size() <= 80 &&
+             data.topicTitle is string && data.topicTitle.size() <= 120 &&
+             data.targetMinutes is int && data.targetMinutes >= 1 && data.targetMinutes <= 360 &&
+             isValidSessionStatus(data.status) &&
+             isValidEventSource(data.source) &&
+             data.accumulatedSeconds is int && data.accumulatedSeconds >= 0 && data.accumulatedSeconds <= 43200 &&
+             data.distractionMinutes is int && data.distractionMinutes >= 0 && data.distractionMinutes <= 360 &&
+             data.startedEpochMs is int && data.startedEpochMs >= 0 &&
+             data.deviceId is string && data.deviceId.size() <= 128;
+    }
+
+    function isValidDailySummary(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             isValidDateKey(data.dateKey) &&
+             data.verifiedFocusSeconds is int && data.verifiedFocusSeconds >= 0 && data.verifiedFocusSeconds <= 86400 &&
+             data.manualStudySeconds is int && data.manualStudySeconds >= 0 && data.manualStudySeconds <= 86400 &&
+             data.deviceActivityStudySeconds is int && data.deviceActivityStudySeconds >= 0 && data.deviceActivityStudySeconds <= 86400 &&
+             data.distractionSeconds is int && data.distractionSeconds >= 0 && data.distractionSeconds <= 86400 &&
+             data.completedTopics is int && data.completedTopics >= 0 && data.completedTopics <= 500 &&
+             data.targetMinutes is int && data.targetMinutes >= 15 && data.targetMinutes <= 720 &&
+             data.targetMet is bool;
     }
 
     match /users/{userId} {
@@ -98,6 +191,9 @@ service cloud.firestore {
                          'userId', 'displayName', 'companionName', 'dailyTargetMinutes',
                          'weeklyTargetHours', 'nightlyCheckInHour', 'nightlyCheckInMinute',
                          'focusReminderEnabled', 'appBlockHookEnabled', 'activityMonitorHookEnabled',
+                         'personalityIntensity', 'notificationIntensity', 'morningReminderHour',
+                         'quietHoursStartHour', 'quietHoursEndHour', 'weeklyReportEnabled',
+                         'distractionAlertsEnabled', 'reducedMotionEnabled', 'aiDailyCallLimit',
                          'createdAt', 'updatedAt'
                        ]) &&
                        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
@@ -114,6 +210,9 @@ service cloud.firestore {
                          'displayName', 'companionName', 'dailyTargetMinutes',
                          'weeklyTargetHours', 'nightlyCheckInHour', 'nightlyCheckInMinute',
                          'focusReminderEnabled', 'appBlockHookEnabled', 'activityMonitorHookEnabled',
+                         'personalityIntensity', 'notificationIntensity', 'morningReminderHour',
+                         'quietHoursStartHour', 'quietHoursEndHour', 'weeklyReportEnabled',
+                         'distractionAlertsEnabled', 'reducedMotionEnabled', 'aiDailyCallLimit',
                          'updatedAt'
                        ]);
 
@@ -177,7 +276,12 @@ service cloud.firestore {
                          isValidId(logId) &&
                          incoming().userId == request.auth.uid &&
                          incoming().keys().hasAll(['userId', 'subjectId', 'subjectName', 'topicTitle', 'dateKey', 'studiedMinutes', 'distractionMinutes', 'focusOutcome', 'reflectionNote', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['userId', 'subjectId', 'subjectName', 'topicTitle', 'dateKey', 'studiedMinutes', 'distractionMinutes', 'focusOutcome', 'reflectionNote', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'subjectId', 'subjectName', 'topicTitle', 'dateKey',
+                           'studiedMinutes', 'distractionMinutes', 'focusOutcome', 'reflectionNote',
+                           'durationSeconds', 'source', 'status', 'sessionId', 'deviceId',
+                           'createdAt', 'updatedAt'
+                         ]) &&
                          incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
                          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                          isValidStudyLog(incoming());
@@ -188,7 +292,10 @@ service cloud.firestore {
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
                          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['topicTitle', 'studiedMinutes', 'distractionMinutes', 'focusOutcome', 'reflectionNote', 'updatedAt']);
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'topicTitle', 'studiedMinutes', 'distractionMinutes',
+                           'focusOutcome', 'reflectionNote', 'durationSeconds', 'status', 'updatedAt'
+                         ]);
 
         allow delete: if isOwner(userId) && isValidId(logId);
       }
@@ -208,6 +315,166 @@ service cloud.firestore {
 
         allow update: if false;
         allow delete: if isOwner(userId) && isValidId(messageId);
+      }
+
+      match /devices/{deviceId} {
+        allow get: if isOwner(userId) && isValidId(deviceId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(deviceId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().deviceId == deviceId &&
+                         incoming().keys().hasAll(['userId', 'deviceId', 'platform', 'deviceName', 'monitoringEnabled', 'shieldEnabled', 'lastSyncAt', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'deviceId', 'platform', 'deviceName', 'monitoringEnabled', 'shieldEnabled', 'lastSyncAt', 'createdAt', 'updatedAt']) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidDeviceRegistration(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(deviceId) &&
+                         isValidDeviceRegistration(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().deviceId == existing().deviceId &&
+                         incoming().platform == existing().platform &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['deviceName', 'monitoringEnabled', 'shieldEnabled', 'lastSyncAt', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(deviceId);
+      }
+
+      match /activityEvents/{eventId} {
+        allow get: if isOwner(userId) && isValidId(eventId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(eventId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'userId', 'deviceId', 'platform', 'applicationIdentifier', 'domain',
+                           'activityCategory', 'dateKey', 'startedAt', 'endedAt', 'durationSeconds',
+                           'eventSource', 'sessionId', 'syncTimestamp', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'deviceId', 'platform', 'applicationIdentifier', 'domain',
+                           'activityCategory', 'dateKey', 'startedAt', 'endedAt', 'durationSeconds',
+                           'eventSource', 'sessionId', 'syncTimestamp', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidActivityEvent(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(eventId) &&
+                         isValidActivityEvent(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().deviceId == existing().deviceId &&
+                         incoming().platform == existing().platform &&
+                         incoming().eventSource == existing().eventSource &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['activityCategory', 'endedAt', 'durationSeconds', 'syncTimestamp', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(eventId);
+      }
+
+      match /appRules/{ruleId} {
+        allow get: if isOwner(userId) && isValidId(ruleId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(ruleId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll(['userId', 'packageOrDomain', 'displayLabel', 'platform', 'category', 'shieldBlocked', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'packageOrDomain', 'displayLabel', 'platform', 'category', 'shieldBlocked', 'createdAt', 'updatedAt']) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidAppRule(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(ruleId) &&
+                         isValidAppRule(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().packageOrDomain == existing().packageOrDomain &&
+                         incoming().platform == existing().platform &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['displayLabel', 'category', 'shieldBlocked', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(ruleId);
+      }
+
+      match /activeSessions/{sessionId} {
+        allow get: if isOwner(userId) && isValidId(sessionId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(sessionId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().sessionId == sessionId &&
+                         incoming().keys().hasAll([
+                           'userId', 'sessionId', 'subjectId', 'subjectName', 'topicTitle',
+                           'targetMinutes', 'status', 'source', 'accumulatedSeconds',
+                           'distractionMinutes', 'startedEpochMs', 'deviceId', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'sessionId', 'subjectId', 'subjectName', 'topicTitle',
+                           'targetMinutes', 'status', 'source', 'accumulatedSeconds',
+                           'distractionMinutes', 'startedEpochMs', 'deviceId', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidActiveSession(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(sessionId) &&
+                         isValidActiveSession(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().sessionId == existing().sessionId &&
+                         incoming().source == existing().source &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'accumulatedSeconds', 'distractionMinutes', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(sessionId);
+      }
+
+      match /dailySummaries/{dateKey} {
+        allow get: if isOwner(userId) && isValidDateKey(dateKey);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidDateKey(dateKey) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().dateKey == dateKey &&
+                         incoming().keys().hasAll([
+                           'userId', 'dateKey', 'verifiedFocusSeconds', 'manualStudySeconds',
+                           'deviceActivityStudySeconds', 'distractionSeconds', 'completedTopics',
+                           'targetMinutes', 'targetMet', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'dateKey', 'verifiedFocusSeconds', 'manualStudySeconds',
+                           'deviceActivityStudySeconds', 'distractionSeconds', 'completedTopics',
+                           'targetMinutes', 'targetMet', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidDailySummary(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidDateKey(dateKey) &&
+                         isValidDailySummary(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().dateKey == existing().dateKey &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'verifiedFocusSeconds', 'manualStudySeconds', 'deviceActivityStudySeconds',
+                           'distractionSeconds', 'completedTopics', 'targetMinutes', 'targetMet', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidDateKey(dateKey);
       }
     }
   }

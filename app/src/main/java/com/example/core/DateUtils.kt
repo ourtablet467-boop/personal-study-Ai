@@ -17,10 +17,17 @@ object DateUtils {
         return dateFormat().format(cal.time)
     }
 
+    /**
+     * Returns chronological list of YYYY-MM-DD strings ending today (oldest -> today).
+     */
+    fun trailingDateKeys(days: Int): List<String> {
+        val safeDays = days.coerceAtLeast(1)
+        return ((safeDays - 1) downTo 0).map { offset -> dateKeyDaysAgo(offset) }
+    }
+
     fun currentWeekDateKeys(): Map<DayOfWeekKey, String> {
         val cal = Calendar.getInstance()
         cal.firstDayOfWeek = Calendar.MONDAY
-        // Rewind to Monday of the current week
         val dayOfWeek = cal.get(Calendar.DAY_OF_WEEK)
         val offsetFromMonday = when (dayOfWeek) {
             Calendar.MONDAY -> 0
@@ -34,10 +41,29 @@ object DateUtils {
         }
         cal.add(Calendar.DAY_OF_YEAR, -offsetFromMonday)
         val fmt = dateFormat()
-        return DayOfWeekKey.entries.associateWith { key ->
+        return DayOfWeekKey.entries.associateWith {
             val formatted = fmt.format(cal.time)
             cal.add(Calendar.DAY_OF_YEAR, 1)
             formatted
+        }
+    }
+
+    fun dayOfWeekFromDateKey(dateKey: String): DayOfWeekKey? {
+        return try {
+            val parsed = dateFormat().parse(dateKey) ?: return null
+            val cal = Calendar.getInstance().apply { time = parsed }
+            when (cal.get(Calendar.DAY_OF_WEEK)) {
+                Calendar.MONDAY -> DayOfWeekKey.MON
+                Calendar.TUESDAY -> DayOfWeekKey.TUE
+                Calendar.WEDNESDAY -> DayOfWeekKey.WED
+                Calendar.THURSDAY -> DayOfWeekKey.THU
+                Calendar.FRIDAY -> DayOfWeekKey.FRI
+                Calendar.SATURDAY -> DayOfWeekKey.SAT
+                Calendar.SUNDAY -> DayOfWeekKey.SUN
+                else -> null
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 

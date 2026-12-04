@@ -21,10 +21,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -49,10 +51,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.core.DisciplineTrendReport
+import com.example.core.ThirtyDayPoint
+import com.example.core.TrendDirection
+import com.example.model.ActivityEventSource
 import com.example.model.FocusOutcome
 import com.example.model.StudySubject
 import com.example.ui.components.SectionHeader
@@ -60,6 +67,7 @@ import com.example.ui.components.SproutCard
 import com.example.ui.components.SubjectColorDot
 import com.example.ui.components.subjectColorAt
 import com.example.viewmodel.DayConsistencyPoint
+import com.example.viewmodel.PlatformStatusSnapshot
 import com.example.viewmodel.StudyDashboardData
 import com.example.viewmodel.SubjectProgressSummary
 import kotlin.math.max
@@ -68,11 +76,12 @@ import kotlin.math.roundToInt
 @Composable
 fun ProgressScreen(
     data: StudyDashboardData,
+    platformStatus: PlatformStatusSnapshot,
     onLogManualSession: (String, String, String, Int, Int, FocusOutcome, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showLogDialog by remember { mutableStateOf(false) }
-    var historyFilter by remember { mutableStateOf("ALL") }
+    var timelineFilter by remember { mutableStateOf("ALL") }
 
     BoxWithConstraints(
         modifier = modifier.fillMaxSize(),
@@ -89,24 +98,24 @@ fun ProgressScreen(
                 .padding(horizontal = 24.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            // Header + Action
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Study Progress",
                         style = MaterialTheme.typography.headlineMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Honest overview of your recorded sessions, consistency, and setbacks.",
+                        text = "7-day & 30-day metrics separating verified focus, manual logs, and cross-device telemetry.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                Spacer(modifier = Modifier.width(12.dp))
                 Button(
                     onClick = { showLogDialog = true },
                     modifier = Modifier.testTag("log_manual_session_button")
@@ -117,7 +126,40 @@ fun ProgressScreen(
                 }
             }
 
-            // 4 Clean KPI tiles
+            if (!platformStatus.hasUsagePermission || !data.profile.activityMonitorHookEnabled || platformStatus.isMonitoringPaused) {
+                val bannerText = when {
+                    !data.profile.activityMonitorHookEnabled ->
+                        "Android foreground activity monitoring is turned off. Only verified focus timer sprints, manual logs, and any synced desktop/browser events are shown."
+                    !platformStatus.hasUsagePermission ->
+                        "Android Usage Access permission is not granted yet. Enable it in Settings to collect verified device usage."
+                    else ->
+                        "Android activity monitoring is currently paused."
+                }
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceVariant
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Info,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = bannerText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
             if (isWide) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -125,22 +167,22 @@ fun ProgressScreen(
                 ) {
                     KpiStatTile(
                         icon = Icons.Rounded.Timer,
-                        label = "Studied This Week",
+                        label = "Week (${formatMinutesCompact(data.analytics.verifiedStudyMinutesWeek)} timer • ${formatMinutesCompact(data.analytics.manualStudyMinutesWeek)} manual)",
                         value = formatMinutesCompact(data.totalStudiedMinutesThisWeek),
                         accent = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1.2f)
                     )
                     KpiStatTile(
                         icon = Icons.Rounded.CheckCircle,
                         label = "Completed Targets",
                         value = "${data.completedTopicsCount} / ${data.totalTopicsCount}",
                         accent = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(0.9f)
                     )
                     KpiStatTile(
                         icon = Icons.Rounded.NotificationsOff,
-                        label = "Distraction Time",
-                        value = "${data.totalDistractionMinutesThisWeek}m",
+                        label = "Distractions (${data.analytics.deviceDistractionMinutesWeek}m device)",
+                        value = "${data.totalDistractionMinutesThisWeek + data.analytics.deviceDistractionMinutesWeek}m",
                         accent = MaterialTheme.colorScheme.error,
                         modifier = Modifier.weight(1f)
                     )
@@ -149,7 +191,7 @@ fun ProgressScreen(
                         label = "Active Streak",
                         value = "${data.currentStreakDays}d",
                         accent = MaterialTheme.colorScheme.tertiary,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(0.8f)
                     )
                 }
             } else {
@@ -174,7 +216,7 @@ fun ProgressScreen(
                         KpiStatTile(
                             icon = Icons.Rounded.NotificationsOff,
                             label = "Distractions",
-                            value = "${data.totalDistractionMinutesThisWeek}m",
+                            value = "${data.totalDistractionMinutesThisWeek + data.analytics.deviceDistractionMinutesWeek}m",
                             accent = MaterialTheme.colorScheme.error,
                             modifier = Modifier.weight(1f)
                         )
@@ -188,6 +230,13 @@ fun ProgressScreen(
                     }
                 }
             }
+
+            DisciplineTrendCard(trend = data.analytics.trendReport)
+
+            ThirtyDayPerformanceCard(
+                points = data.analytics.thirtyDayPoints,
+                dailyTargetMinutes = data.todayTargetMinutes
+            )
 
             if (isWide) {
                 Row(
@@ -205,10 +254,10 @@ fun ProgressScreen(
                             dailyTargetMinutes = data.todayTargetMinutes
                         )
                     }
-                    HistoryAndSetbacksCard(
+                    ActivityTimelineCard(
                         data = data,
-                        selectedFilter = historyFilter,
-                        onSelectFilter = { historyFilter = it },
+                        selectedFilter = timelineFilter,
+                        onSelectFilter = { timelineFilter = it },
                         modifier = Modifier.weight(0.95f)
                     )
                 }
@@ -218,10 +267,10 @@ fun ProgressScreen(
                     consistency = data.weeklyConsistency,
                     dailyTargetMinutes = data.todayTargetMinutes
                 )
-                HistoryAndSetbacksCard(
+                ActivityTimelineCard(
                     data = data,
-                    selectedFilter = historyFilter,
-                    onSelectFilter = { historyFilter = it },
+                    selectedFilter = timelineFilter,
+                    onSelectFilter = { timelineFilter = it },
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -240,12 +289,220 @@ fun ProgressScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DisciplineTrendCard(trend: DisciplineTrendReport) {
+    val badgeColor = when (trend.trendDirection) {
+        TrendDirection.IMPROVING -> MaterialTheme.colorScheme.primaryContainer
+        TrendDirection.STEADY -> MaterialTheme.colorScheme.secondaryContainer
+        TrendDirection.SLIPPING -> MaterialTheme.colorScheme.errorContainer
+        TrendDirection.NO_DATA -> MaterialTheme.colorScheme.surfaceVariant
+    }
+    val badgeTextColor = when (trend.trendDirection) {
+        TrendDirection.IMPROVING -> MaterialTheme.colorScheme.primary
+        TrendDirection.STEADY -> MaterialTheme.colorScheme.onSecondaryContainer
+        TrendDirection.SLIPPING -> MaterialTheme.colorScheme.error
+        TrendDirection.NO_DATA -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    SproutCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SectionHeader(
+                title = "Discipline & Consistency Trajectory",
+                subtitle = "Comparing last 7 days (${formatMinutesCompact(trend.recent7DayMinutes)}) vs prior 7 days (${formatMinutesCompact(trend.prior7DayMinutes)})",
+                modifier = Modifier.weight(1f)
+            )
+            Surface(shape = MaterialTheme.shapes.small, color = badgeColor) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.TrendingUp,
+                        contentDescription = null,
+                        tint = badgeTextColor,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = trend.trendDirection.label,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = badgeTextColor
+                    )
+                }
+            }
+        }
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            TrendPill("7d Target Hit Rate", "${trend.consistency7DayPercent}%")
+            TrendPill("30d Target Hit Rate", "${trend.consistency30DayPercent}%")
+            TrendPill(
+                "Week-over-Week",
+                if (trend.weeklyDeltaPercent >= 0) "+${trend.weeklyDeltaPercent}%" else "${trend.weeklyDeltaPercent}%"
+            )
+            TrendPill("Setback Recoveries", "${trend.recoveryCountAfterSetbacks}")
+            if (trend.consecutiveMissedTargetDays > 0) {
+                TrendPill("Missed Streak", "${trend.consecutiveMissedTargetDays}d", isWarning = true)
+            }
+        }
+
+        if (trend.laggingSubjects.isNotEmpty()) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "Subjects Falling Behind Weekly Pace",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    trend.laggingSubjects.take(3).forEach { deficit ->
+                        Text(
+                            text = "• ${deficit.subjectName}: ${formatMinutesCompact(deficit.actualWeeklyMinutes)} logged vs ${formatMinutesCompact(deficit.plannedWeeklyMinutes)} weekly plan (-${deficit.deficitMinutes}m behind pace)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrendPill(label: String, value: String, isWarning: Boolean = false) {
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = if (isWarning) {
+            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f)
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant
+        }
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium,
+                color = if (isWarning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun ThirtyDayPerformanceCard(
+    points: List<ThirtyDayPoint>,
+    dailyTargetMinutes: Int
+) {
+    SproutCard {
+        val total30Min = points.sumOf { it.studiedMinutes }
+        val activeDays30 = points.count { it.studiedMinutes > 0 }
+        SectionHeader(
+            title = "30-Day Study Performance",
+            subtitle = "${formatMinutesCompact(total30Min)} logged across $activeDays30 active days • Dashed line: ${dailyTargetMinutes}m target"
+        )
+
+        val maxVal = max(
+            dailyTargetMinutes,
+            points.maxOfOrNull { it.studiedMinutes } ?: 0
+        ).coerceAtLeast(30)
+
+        val primaryColor = MaterialTheme.colorScheme.primary
+        val manualColor = MaterialTheme.colorScheme.tertiary
+        val trackColor = MaterialTheme.colorScheme.surfaceVariant
+        val targetLineColor = MaterialTheme.colorScheme.error
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(140.dp)
+            ) {
+                val count = points.size.coerceAtLeast(1)
+                val slotWidth = size.width / count
+                val barWidth = (slotWidth * 0.62f).coerceIn(3.dp.toPx(), 16.dp.toPx())
+                val chartHeight = size.height
+
+                val targetY = chartHeight * (1f - (dailyTargetMinutes.toFloat() / maxVal.toFloat()).coerceIn(0f, 1f))
+                drawLine(
+                    color = targetLineColor.copy(alpha = 0.65f),
+                    start = Offset(0f, targetY),
+                    end = Offset(size.width, targetY),
+                    strokeWidth = 1.8.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))
+                )
+
+                points.forEachIndexed { index, point ->
+                    val left = slotWidth * index + (slotWidth - barWidth) / 2f
+                    drawRoundRect(
+                        color = trackColor,
+                        topLeft = Offset(left, 0f),
+                        size = Size(barWidth, chartHeight),
+                        cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                    )
+                    if (point.studiedMinutes > 0) {
+                        val totalRatio = (point.studiedMinutes.toFloat() / maxVal.toFloat()).coerceIn(0.04f, 1f)
+                        val barH = chartHeight * totalRatio
+                        val barColor = if (point.verifiedFocusMinutes > 0) primaryColor else manualColor
+                        drawRoundRect(
+                            color = barColor,
+                            topLeft = Offset(left, chartHeight - barH),
+                            size = Size(barWidth, barH),
+                            cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                        )
+                    }
+                }
+            }
+
+            if (points.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = points.first().shortDateLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = points[points.size / 2].shortDateLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Today (${points.last().shortDateLabel})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun KpiStatTile(
     icon: ImageVector,
     label: String,
     value: String,
-    accent: androidx.compose.ui.graphics.Color,
+    accent: Color,
     modifier: Modifier = Modifier
 ) {
     SproutCard(modifier = modifier, contentPadding = 16.dp) {
@@ -283,9 +540,7 @@ private fun KpiStatTile(
 }
 
 @Composable
-private fun PlannedVsActualCard(
-    subjectProgress: List<SubjectProgressSummary>
-) {
+private fun PlannedVsActualCard(subjectProgress: List<SubjectProgressSummary>) {
     SproutCard {
         SectionHeader(
             title = "Planned vs Actual Time",
@@ -337,14 +592,12 @@ private fun PlannedVsActualCard(
                         ) {
                             val barH = 7.dp.toPx()
                             val gap = 4.dp.toPx()
-                            // Planned bar (soft track)
                             drawRoundRect(
                                 color = trackColor,
                                 topLeft = Offset(0f, 0f),
                                 size = Size(size.width * plannedFraction.coerceIn(0.03f, 1f), barH),
                                 cornerRadius = CornerRadius(barH / 2f, barH / 2f)
                             )
-                            // Actual bar (subject color)
                             if (item.actualWeeklyMinutes > 0) {
                                 drawRoundRect(
                                     color = subjectColor,
@@ -369,7 +622,7 @@ private fun WeeklyConsistencyCard(
     SproutCard {
         SectionHeader(
             title = "Weekly Consistency",
-            subtitle = "Daily study minutes vs ${dailyTargetMinutes}m target (dashed line)"
+            subtitle = "Daily study minutes vs ${dailyTargetMinutes}m target"
         )
 
         val maxVal = max(
@@ -385,14 +638,13 @@ private fun WeeklyConsistencyCard(
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(148.dp)
+                    .height(140.dp)
             ) {
                 val count = consistency.size.coerceAtLeast(1)
                 val slotWidth = size.width / count
                 val barWidth = (slotWidth * 0.44f).coerceAtMost(36.dp.toPx())
                 val chartHeight = size.height
 
-                // Dashed target line
                 val targetY = chartHeight * (1f - (dailyTargetMinutes.toFloat() / maxVal.toFloat()).coerceIn(0f, 1f))
                 drawLine(
                     color = targetLineColor.copy(alpha = 0.75f),
@@ -404,7 +656,6 @@ private fun WeeklyConsistencyCard(
 
                 consistency.forEachIndexed { index, point ->
                     val left = slotWidth * index + (slotWidth - barWidth) / 2f
-                    // Background track
                     drawRoundRect(
                         color = trackColor,
                         topLeft = Offset(left, 0f),
@@ -447,56 +698,67 @@ private fun WeeklyConsistencyCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun HistoryAndSetbacksCard(
+private fun ActivityTimelineCard(
     data: StudyDashboardData,
     selectedFilter: String,
     onSelectFilter: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val displayedLogs = if (selectedFilter == "SETBACKS") {
-        data.setbackLogs
-    } else {
-        data.studyLogs
+    val displayed = when (selectedFilter) {
+        "VERIFIED" -> data.analytics.timeline.filter { it.isVerified }
+        "MANUAL" -> data.analytics.timeline.filter { it.source == ActivityEventSource.MANUAL }
+        "SETBACKS" -> data.analytics.timeline.filter {
+            it.categoryLabel == "Distraction" || it.categoryLabel == "Blocked" ||
+                it.subtitle.contains("Setback") || it.subtitle.contains("Interrupted")
+        }
+        else -> data.analytics.timeline
     }
 
     SproutCard(modifier = modifier) {
         SectionHeader(
-            title = "Historical Progress & Setbacks",
-            subtitle = "${data.studyLogs.size} total sessions • ${data.setbackLogs.size} setbacks"
+            title = "Cross-Device Timeline & Setbacks",
+            subtitle = "${data.studyLogs.size} study logs • ${data.activityEvents.size} synced device/browser events"
         )
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(
                 selected = selectedFilter == "ALL",
                 onClick = { onSelectFilter("ALL") },
-                label = { Text("All Sessions") }
+                label = { Text("All") }
+            )
+            FilterChip(
+                selected = selectedFilter == "VERIFIED",
+                onClick = { onSelectFilter("VERIFIED") },
+                label = { Text("Verified") }
+            )
+            FilterChip(
+                selected = selectedFilter == "MANUAL",
+                onClick = { onSelectFilter("MANUAL") },
+                label = { Text("Manual") }
             )
             FilterChip(
                 selected = selectedFilter == "SETBACKS",
                 onClick = { onSelectFilter("SETBACKS") },
-                label = { Text("Setbacks & Distractions") }
+                label = { Text("Setbacks") }
             )
         }
 
-        if (displayedLogs.isEmpty()) {
+        if (displayed.isEmpty()) {
             EmptyChartNote(
-                text = if (selectedFilter == "SETBACKS") {
-                    "No setbacks or high-distraction sessions logged."
-                } else {
-                    "No study sessions recorded yet. Start a focus sprint or tap Log Session to begin."
-                }
+                text = "No matching activity records yet. Start a Focus sprint, log a session, or enable monitoring."
             )
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                displayedLogs.take(15).forEach { log ->
-                    val outcome = FocusOutcome.fromWire(log.focusOutcome)
-                    val isSetback = outcome != FocusOutcome.COMPLETED
+                displayed.take(18).forEach { item ->
+                    val isWarning = item.categoryLabel == "Distraction" || item.categoryLabel == "Blocked" ||
+                        item.subtitle.contains("Setback")
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = MaterialTheme.shapes.medium,
-                        color = if (isSetback) {
-                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f)
+                        color = if (isWarning) {
+                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
                         } else {
                             MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
                         },
@@ -512,43 +774,38 @@ private fun HistoryAndSetbacksCard(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = log.subjectName,
+                                    text = item.title,
                                     style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
                                 )
                                 Surface(
                                     shape = MaterialTheme.shapes.extraSmall,
-                                    color = if (isSetback) {
-                                        MaterialTheme.colorScheme.errorContainer
-                                    } else {
+                                    color = if (item.isVerified) {
                                         MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.tertiaryContainer
                                     }
                                 ) {
                                     Text(
-                                        text = outcome.label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (isSetback) {
-                                            MaterialTheme.colorScheme.error
-                                        } else {
+                                        text = item.source.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (item.isVerified) {
                                             MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onTertiaryContainer
                                         },
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                     )
                                 }
                             }
+                            val durMin = item.durationSeconds / 60L
+                            val durLabel = if (durMin > 0L) "${durMin}m" else "${item.durationSeconds}s"
                             Text(
-                                text = "${log.dateKey} • ${log.studiedMinutes}m studied • ${log.distractionMinutes}m distracted" +
-                                    if (log.topicTitle.isNotBlank()) " • ${log.topicTitle}" else "",
+                                text = "${item.dateKey} • $durLabel • ${item.subtitle}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            if (log.reflectionNote.isNotBlank()) {
-                                Text(
-                                    text = log.reflectionNote,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
                         }
                     }
                 }
@@ -602,7 +859,7 @@ private fun LogManualSessionDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Log Study Session") },
+        title = { Text("Log Manual Session") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (subjects.isNotEmpty()) {
@@ -647,7 +904,7 @@ private fun LogManualSessionDialog(
                 )
 
                 Text(
-                    text = "Studied: ${studiedSlider.roundToInt()} min",
+                    text = "Studied: ${studiedSlider.roundToInt()} min (logged as Manual)",
                     style = MaterialTheme.typography.labelLarge
                 )
                 Slider(
