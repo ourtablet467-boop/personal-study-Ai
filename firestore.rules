@@ -1,0 +1,214 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidDayOfWeek(day) {
+      return day in ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];
+    }
+
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             data.companionName is string && data.companionName.size() >= 1 && data.companionName.size() <= 30 &&
+             data.dailyTargetMinutes is int && data.dailyTargetMinutes >= 15 && data.dailyTargetMinutes <= 720 &&
+             data.weeklyTargetHours is int && data.weeklyTargetHours >= 1 && data.weeklyTargetHours <= 84 &&
+             data.nightlyCheckInHour is int && data.nightlyCheckInHour >= 0 && data.nightlyCheckInHour <= 23 &&
+             data.nightlyCheckInMinute is int && data.nightlyCheckInMinute >= 0 && data.nightlyCheckInMinute <= 59 &&
+             data.focusReminderEnabled is bool &&
+             data.appBlockHookEnabled is bool &&
+             data.activityMonitorHookEnabled is bool;
+    }
+
+    function isValidStudySubject(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.colorIndex is int && data.colorIndex >= 0 && data.colorIndex <= 5 &&
+             data.weeklyTargetHours is number && data.weeklyTargetHours >= 0.5 && data.weeklyTargetHours <= 60 &&
+             data.plannedDays is list && data.plannedDays.size() <= 7 &&
+             (data.plannedDays.size() == 0 || isValidDayOfWeek(data.plannedDays[0]));
+    }
+
+    function isValidStudyTopic(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             isValidId(data.subjectId) &&
+             data.chapterTitle is string && data.chapterTitle.size() <= 100 &&
+             data.topicTitle is string && data.topicTitle.size() >= 1 && data.topicTitle.size() <= 120 &&
+             isValidDayOfWeek(data.dayOfWeek) &&
+             data.estimatedMinutes is int && data.estimatedMinutes >= 5 && data.estimatedMinutes <= 480 &&
+             data.completed is bool;
+    }
+
+    function isValidStudyLog(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             isValidId(data.subjectId) &&
+             data.subjectName is string && data.subjectName.size() >= 1 && data.subjectName.size() <= 80 &&
+             data.topicTitle is string && data.topicTitle.size() <= 120 &&
+             data.dateKey is string && data.dateKey.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+             data.studiedMinutes is int && data.studiedMinutes >= 0 && data.studiedMinutes <= 720 &&
+             data.distractionMinutes is int && data.distractionMinutes >= 0 && data.distractionMinutes <= 360 &&
+             data.focusOutcome in ['COMPLETED', 'INTERRUPTED', 'SETBACK'] &&
+             data.reflectionNote is string && data.reflectionNote.size() <= 300;
+    }
+
+    function isValidCompanionMessage(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.sender in ['USER', 'COMPANION'] &&
+             data.message is string && data.message.size() >= 1 && data.message.size() <= 4000 &&
+             data.mood in ['IDLE', 'HAPPY', 'THINKING', 'DISAPPOINTED', 'SLEEPING', 'CELEBRATING'] &&
+             data.messageType in ['CHAT', 'CHECK_IN', 'MOTIVATION'];
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'companionName', 'dailyTargetMinutes',
+                         'weeklyTargetHours', 'nightlyCheckInHour', 'nightlyCheckInMinute',
+                         'focusReminderEnabled', 'appBlockHookEnabled', 'activityMonitorHookEnabled',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'companionName', 'dailyTargetMinutes',
+                         'weeklyTargetHours', 'nightlyCheckInHour', 'nightlyCheckInMinute',
+                         'focusReminderEnabled', 'appBlockHookEnabled', 'activityMonitorHookEnabled',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'companionName', 'dailyTargetMinutes',
+                         'weeklyTargetHours', 'nightlyCheckInHour', 'nightlyCheckInMinute',
+                         'focusReminderEnabled', 'appBlockHookEnabled', 'activityMonitorHookEnabled',
+                         'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /subjects/{subjectId} {
+        allow get: if isOwner(userId) && isValidId(subjectId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(subjectId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll(['userId', 'name', 'colorIndex', 'weeklyTargetHours', 'plannedDays', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'colorIndex', 'weeklyTargetHours', 'plannedDays', 'createdAt', 'updatedAt']) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidStudySubject(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(subjectId) &&
+                         isValidStudySubject(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'colorIndex', 'weeklyTargetHours', 'plannedDays', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(subjectId);
+      }
+
+      match /topics/{topicId} {
+        allow get: if isOwner(userId) && isValidId(topicId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(topicId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll(['userId', 'subjectId', 'chapterTitle', 'topicTitle', 'dayOfWeek', 'estimatedMinutes', 'completed', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'subjectId', 'chapterTitle', 'topicTitle', 'dayOfWeek', 'estimatedMinutes', 'completed', 'createdAt', 'updatedAt']) &&
+                         exists(/databases/$(database)/documents/users/$(userId)/subjects/$(incoming().subjectId)) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidStudyTopic(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(topicId) &&
+                         isValidStudyTopic(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().subjectId == existing().subjectId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['chapterTitle', 'topicTitle', 'dayOfWeek', 'estimatedMinutes', 'completed', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(topicId);
+      }
+
+      match /studyLogs/{logId} {
+        allow get: if isOwner(userId) && isValidId(logId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(logId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll(['userId', 'subjectId', 'subjectName', 'topicTitle', 'dateKey', 'studiedMinutes', 'distractionMinutes', 'focusOutcome', 'reflectionNote', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'subjectId', 'subjectName', 'topicTitle', 'dateKey', 'studiedMinutes', 'distractionMinutes', 'focusOutcome', 'reflectionNote', 'createdAt', 'updatedAt']) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidStudyLog(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(logId) &&
+                         isValidStudyLog(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['topicTitle', 'studiedMinutes', 'distractionMinutes', 'focusOutcome', 'reflectionNote', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(logId);
+      }
+
+      match /companionMessages/{messageId} {
+        allow get: if isOwner(userId) && isValidId(messageId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(messageId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll(['userId', 'sender', 'message', 'mood', 'messageType', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'sender', 'message', 'mood', 'messageType', 'createdAt', 'updatedAt']) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidCompanionMessage(incoming());
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(messageId);
+      }
+    }
+  }
+}

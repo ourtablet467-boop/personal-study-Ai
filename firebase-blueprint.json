@@ -1,0 +1,316 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Personal study preferences, daily/weekly goals, and companion settings.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase user UID."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Learner display name used for greetings."
+        },
+        "companionName": {
+          "type": "string",
+          "description": "Custom name for the AI study companion."
+        },
+        "dailyTargetMinutes": {
+          "type": "integer",
+          "description": "Daily study goal in minutes."
+        },
+        "weeklyTargetHours": {
+          "type": "integer",
+          "description": "Weekly study goal in hours."
+        },
+        "nightlyCheckInHour": {
+          "type": "integer",
+          "description": "Preferred hour (0-23) for nightly check-in."
+        },
+        "nightlyCheckInMinute": {
+          "type": "integer",
+          "description": "Preferred minute (0-59) for nightly check-in."
+        },
+        "focusReminderEnabled": {
+          "type": "boolean",
+          "description": "Whether study reminder scheduling hook is enabled."
+        },
+        "appBlockHookEnabled": {
+          "type": "boolean",
+          "description": "Whether future app-blocking integration hook is enabled."
+        },
+        "activityMonitorHookEnabled": {
+          "type": "boolean",
+          "description": "Whether future activity monitoring hook is enabled."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "companionName",
+        "dailyTargetMinutes",
+        "weeklyTargetHours",
+        "nightlyCheckInHour",
+        "nightlyCheckInMinute",
+        "focusReminderEnabled",
+        "appBlockHookEnabled",
+        "activityMonitorHookEnabled",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudySubject": {
+      "title": "StudySubject",
+      "description": "Academic subject in the user's weekly study plan.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase UID."
+        },
+        "name": {
+          "type": "string",
+          "description": "Subject title."
+        },
+        "colorIndex": {
+          "type": "integer",
+          "description": "Index into the app accent color palette."
+        },
+        "weeklyTargetHours": {
+          "type": "number",
+          "description": "Assigned weekly study hours for this subject."
+        },
+        "plannedDays": {
+          "type": "array",
+          "description": "Days of the week (MON..SUN) assigned to this subject."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "colorIndex",
+        "weeklyTargetHours",
+        "plannedDays",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudyTopic": {
+      "title": "StudyTopic",
+      "description": "Chapter and topic item within a study subject.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase UID."
+        },
+        "subjectId": {
+          "type": "string",
+          "description": "Parent StudySubject document ID."
+        },
+        "chapterTitle": {
+          "type": "string",
+          "description": "Chapter or module name."
+        },
+        "topicTitle": {
+          "type": "string",
+          "description": "Specific topic or task title."
+        },
+        "dayOfWeek": {
+          "type": "string",
+          "enum": ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"],
+          "description": "Scheduled day of the week."
+        },
+        "estimatedMinutes": {
+          "type": "integer",
+          "description": "Estimated study duration in minutes."
+        },
+        "completed": {
+          "type": "boolean",
+          "description": "Whether the topic has been completed."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "userId",
+        "subjectId",
+        "chapterTitle",
+        "topicTitle",
+        "dayOfWeek",
+        "estimatedMinutes",
+        "completed",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudyLog": {
+      "title": "StudyLog",
+      "description": "Recorded focus session or manual study log with distraction tracking.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase UID."
+        },
+        "subjectId": {
+          "type": "string",
+          "description": "Subject document ID."
+        },
+        "subjectName": {
+          "type": "string",
+          "description": "Denormalized subject name at time of session."
+        },
+        "topicTitle": {
+          "type": "string",
+          "description": "Optional topic studied during this session."
+        },
+        "dateKey": {
+          "type": "string",
+          "description": "ISO local date (YYYY-MM-DD)."
+        },
+        "studiedMinutes": {
+          "type": "integer",
+          "description": "Actual focused study minutes."
+        },
+        "distractionMinutes": {
+          "type": "integer",
+          "description": "Recorded distraction minutes during session."
+        },
+        "focusOutcome": {
+          "type": "string",
+          "enum": ["COMPLETED", "INTERRUPTED", "SETBACK"],
+          "description": "Outcome classification for historical progress and setbacks."
+        },
+        "reflectionNote": {
+          "type": "string",
+          "description": "Brief learner note on progress or setback."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "userId",
+        "subjectId",
+        "subjectName",
+        "topicTitle",
+        "dateKey",
+        "studiedMinutes",
+        "distractionMinutes",
+        "focusOutcome",
+        "reflectionNote",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CompanionMessage": {
+      "title": "CompanionMessage",
+      "description": "Conversation message with the AI study companion.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase UID."
+        },
+        "sender": {
+          "type": "string",
+          "enum": ["USER", "COMPANION"],
+          "description": "Message author role."
+        },
+        "message": {
+          "type": "string",
+          "description": "Message text content."
+        },
+        "mood": {
+          "type": "string",
+          "enum": ["IDLE", "HAPPY", "THINKING", "DISAPPOINTED", "SLEEPING", "CELEBRATING"],
+          "description": "Companion expression associated with this message."
+        },
+        "messageType": {
+          "type": "string",
+          "enum": ["CHAT", "CHECK_IN", "MOTIVATION"],
+          "description": "Interaction type."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "userId",
+        "sender",
+        "message",
+        "mood",
+        "messageType",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profile and study companion preferences."
+    },
+    "/users/{userId}/subjects/{subjectId}": {
+      "schema": { "$ref": "#/entities/StudySubject" },
+      "description": "Subjects in the user's weekly study plan."
+    },
+    "/users/{userId}/topics/{topicId}": {
+      "schema": { "$ref": "#/entities/StudyTopic" },
+      "description": "Chapters and topics scheduled in the weekly plan."
+    },
+    "/users/{userId}/studyLogs/{logId}": {
+      "schema": { "$ref": "#/entities/StudyLog" },
+      "description": "Actual logged study sessions, distractions, and setbacks."
+    },
+    "/users/{userId}/companionMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/CompanionMessage" },
+      "description": "AI Companion chat and nightly check-in history."
+    }
+  }
+}
