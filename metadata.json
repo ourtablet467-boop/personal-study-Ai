@@ -1,0 +1,6 @@
+{
+  "name": "Sprout",
+  "description": "A minimalist, playful personal AI academic accountability companion for Android tablets.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
