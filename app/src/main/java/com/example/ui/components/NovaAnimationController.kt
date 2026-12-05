@@ -10,6 +10,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -599,7 +600,23 @@ fun rememberNovaCharacterPose(
     state: NovaAnimState,
     reducedMotion: Boolean,
     reactionKey: Long = 0L
-): NovaPose {
+): NovaPose = rememberNovaPoseProvider(
+    state = state,
+    reducedMotion = reducedMotion,
+    reactionKey = reactionKey
+).invoke()
+
+/**
+ * Returns a lambda that computes the current [NovaPose] on demand.
+ * Invoke inside `Canvas { ... }` so per-frame phase and spring ticks trigger Draw-phase
+ * invalidation only, avoiding 60fps Compose recomposition and layout passes.
+ */
+@Composable
+fun rememberNovaPoseProvider(
+    state: NovaAnimState,
+    reducedMotion: Boolean,
+    reactionKey: Long = 0L
+): () -> NovaPose {
     val preset = remember(state) { NovaPoseTargets.presetFor(state) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -617,9 +634,9 @@ fun rememberNovaCharacterPose(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    var phase by remember { mutableFloatStateOf(0f) }
-    var idleGlanceX by remember { mutableFloatStateOf(0f) }
-    var idleGlanceY by remember { mutableFloatStateOf(0f) }
+    val phaseState = remember { mutableFloatStateOf(0f) }
+    val idleGlanceXState = remember { mutableFloatStateOf(0f) }
+    val idleGlanceYState = remember { mutableFloatStateOf(0f) }
     val blinkAnim = remember { Animatable(0f) }
     val burstHop = remember { Animatable(0f) }
     val burstSquash = remember { Animatable(0f) }
@@ -628,7 +645,7 @@ fun rememberNovaCharacterPose(
     // Continuous motion clock (auto-pauses cleanly in background or reducedMotion)
     LaunchedEffect(state, reducedMotion, isLifecycleActive) {
         if (reducedMotion || !isLifecycleActive) {
-            phase = 0f
+            phaseState.floatValue = 0f
             return@LaunchedEffect
         }
         var lastTime = System.nanoTime()
@@ -637,7 +654,7 @@ fun rememberNovaCharacterPose(
             androidx.compose.runtime.withFrameNanos { frameNanos ->
                 val dt = ((frameNanos - lastTime).coerceIn(0L, 64_000_000L)) / 1_000_000_000f
                 lastTime = frameNanos
-                phase = (phase + dt / cycleSec) % 1f
+                phaseState.floatValue = (phaseState.floatValue + dt / cycleSec) % 1f
             }
         }
     }
@@ -646,8 +663,8 @@ fun rememberNovaCharacterPose(
     LaunchedEffect(state, reducedMotion, isLifecycleActive) {
         if (reducedMotion || !isLifecycleActive) {
             blinkAnim.snapTo(0f)
-            idleGlanceX = 0f
-            idleGlanceY = 0f
+            idleGlanceXState.floatValue = 0f
+            idleGlanceYState.floatValue = 0f
             return@LaunchedEffect
         }
         var cycleIdx = 0
@@ -657,11 +674,11 @@ fun rememberNovaCharacterPose(
             kotlinx.coroutines.delay(waitMs)
             if (state == NovaAnimState.IDLE || state == NovaAnimState.LOOKING_AROUND) {
                 cycleIdx++
-                idleGlanceX = glancePattern[cycleIdx % glancePattern.size]
-                idleGlanceY = if (cycleIdx % 3 == 1) -0.16f else 0.04f
+                idleGlanceXState.floatValue = glancePattern[cycleIdx % glancePattern.size]
+                idleGlanceYState.floatValue = if (cycleIdx % 3 == 1) -0.16f else 0.04f
             } else {
-                idleGlanceX = 0f
-                idleGlanceY = 0f
+                idleGlanceXState.floatValue = 0f
+                idleGlanceYState.floatValue = 0f
             }
             if (state != NovaAnimState.SLEEPING &&
                 state != NovaAnimState.HAPPY &&
@@ -741,43 +758,116 @@ fun rememberNovaCharacterPose(
         }
     }
 
-    val springSpec = spring<Float>(Spring.DampingRatioMediumBouncy, Spring.StiffnessMediumLow)
-    val smoothHeadTilt by animateFloatAsState(preset.headTiltDeg, springSpec, label = "head_tilt")
-    val smoothLean by animateFloatAsState(preset.leanAngleDeg, springSpec, label = "lean")
-    val smoothTuftSpread by animateFloatAsState(preset.tuftSpreadDeg, springSpec, label = "tufts")
-    val smoothMouthCurve by animateFloatAsState(preset.mouthCurve, springSpec, label = "mouth_curve")
-    val smoothMouthOpen by animateFloatAsState(preset.mouthOpen, springSpec, label = "mouth_open")
-    val smoothMouthSmirk by animateFloatAsState(preset.mouthSmirk, springSpec, label = "mouth_smirk")
-    val smoothLeftWing by animateFloatAsState(preset.leftWingAngleDeg, springSpec, label = "left_wing")
-    val smoothRightWing by animateFloatAsState(preset.rightWingAngleDeg, springSpec, label = "right_wing")
-    val smoothLeftWingLift by animateFloatAsState(preset.leftWingLift, springSpec, label = "left_lift")
-    val smoothRightWingLift by animateFloatAsState(preset.rightWingLift, springSpec, label = "right_lift")
-    val smoothBookAlpha by animateFloatAsState(preset.bookPropAlpha, tween(260), label = "book_alpha")
-    val smoothAuraAlpha by animateFloatAsState(preset.auraAlpha, tween(300), label = "aura_alpha")
-    val smoothBlushAlpha by animateFloatAsState(preset.blushAlpha, tween(260), label = "blush_alpha")
-    val smoothCrownGlow by animateFloatAsState(preset.crownGlow, tween(280), label = "crown_glow")
-    val smoothLookX by animateFloatAsState(
-        targetValue = if (state == NovaAnimState.IDLE || state == NovaAnimState.LOOKING_AROUND) idleGlanceX else preset.eyeLookX,
+    val springSpec = remember { spring<Float>(Spring.DampingRatioMediumBouncy, Spring.StiffnessMediumLow) }
+    val smoothHeadTiltState = animateFloatAsState(preset.headTiltDeg, springSpec, label = "head_tilt")
+    val smoothLeanState = animateFloatAsState(preset.leanAngleDeg, springSpec, label = "lean")
+    val smoothTuftSpreadState = animateFloatAsState(preset.tuftSpreadDeg, springSpec, label = "tufts")
+    val smoothMouthCurveState = animateFloatAsState(preset.mouthCurve, springSpec, label = "mouth_curve")
+    val smoothMouthOpenState = animateFloatAsState(preset.mouthOpen, springSpec, label = "mouth_open")
+    val smoothMouthSmirkState = animateFloatAsState(preset.mouthSmirk, springSpec, label = "mouth_smirk")
+    val smoothLeftWingState = animateFloatAsState(preset.leftWingAngleDeg, springSpec, label = "left_wing")
+    val smoothRightWingState = animateFloatAsState(preset.rightWingAngleDeg, springSpec, label = "right_wing")
+    val smoothLeftWingLiftState = animateFloatAsState(preset.leftWingLift, springSpec, label = "left_lift")
+    val smoothRightWingLiftState = animateFloatAsState(preset.rightWingLift, springSpec, label = "right_lift")
+    val smoothBookAlphaState = animateFloatAsState(preset.bookPropAlpha, tween(260), label = "book_alpha")
+    val smoothAuraAlphaState = animateFloatAsState(preset.auraAlpha, tween(300), label = "aura_alpha")
+    val smoothBlushAlphaState = animateFloatAsState(preset.blushAlpha, tween(260), label = "blush_alpha")
+    val smoothCrownGlowState = animateFloatAsState(preset.crownGlow, tween(280), label = "crown_glow")
+    val smoothLookXState = animateFloatAsState(
+        targetValue = if (state == NovaAnimState.IDLE || state == NovaAnimState.LOOKING_AROUND) idleGlanceXState.floatValue else preset.eyeLookX,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "look_x"
     )
-    val smoothLookY by animateFloatAsState(
-        targetValue = if (state == NovaAnimState.IDLE || state == NovaAnimState.LOOKING_AROUND) idleGlanceY else preset.eyeLookY,
+    val smoothLookYState = animateFloatAsState(
+        targetValue = if (state == NovaAnimState.IDLE || state == NovaAnimState.LOOKING_AROUND) idleGlanceYState.floatValue else preset.eyeLookY,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "look_y"
     )
-    val smoothEyeOpenLeft by animateFloatAsState(preset.eyeOpenLeft, tween(170), label = "eye_open_l")
-    val smoothEyeOpenRight by animateFloatAsState(preset.eyeOpenRight, tween(170), label = "eye_open_r")
-    val smoothArchLeft by animateFloatAsState(preset.eyeArchLeft, tween(190), label = "eye_arch_l")
-    val smoothArchRight by animateFloatAsState(preset.eyeArchRight, tween(190), label = "eye_arch_r")
-    val smoothBrowLiftL by animateFloatAsState(preset.leftBrowLift, springSpec, label = "brow_lift_l")
-    val smoothBrowTiltL by animateFloatAsState(preset.leftBrowTiltDeg, springSpec, label = "brow_tilt_l")
-    val smoothBrowLiftR by animateFloatAsState(preset.rightBrowLift, springSpec, label = "brow_lift_r")
-    val smoothBrowTiltR by animateFloatAsState(preset.rightBrowTiltDeg, springSpec, label = "brow_tilt_r")
+    val smoothEyeOpenLeftState = animateFloatAsState(preset.eyeOpenLeft, tween(170), label = "eye_open_l")
+    val smoothEyeOpenRightState = animateFloatAsState(preset.eyeOpenRight, tween(170), label = "eye_open_r")
+    val smoothArchLeftState = animateFloatAsState(preset.eyeArchLeft, tween(190), label = "eye_arch_l")
+    val smoothArchRightState = animateFloatAsState(preset.eyeArchRight, tween(190), label = "eye_arch_r")
+    val smoothBrowLiftLState = animateFloatAsState(preset.leftBrowLift, springSpec, label = "brow_lift_l")
+    val smoothBrowTiltLState = animateFloatAsState(preset.leftBrowTiltDeg, springSpec, label = "brow_tilt_l")
+    val smoothBrowLiftRState = animateFloatAsState(preset.rightBrowLift, springSpec, label = "brow_lift_r")
+    val smoothBrowTiltRState = animateFloatAsState(preset.rightBrowTiltDeg, springSpec, label = "brow_tilt_r")
 
+    return remember(state, reducedMotion, preset) {
+        {
+            computeNovaPose(
+                state = state,
+                reducedMotion = reducedMotion,
+                preset = preset,
+                phase = phaseState.floatValue,
+                blinkFraction = blinkAnim.value,
+                burstHopVal = burstHop.value,
+                burstSquashVal = burstSquash.value,
+                waveSwingVal = waveSwing.value,
+                smoothHeadTilt = smoothHeadTiltState.value,
+                smoothLean = smoothLeanState.value,
+                smoothTuftSpread = smoothTuftSpreadState.value,
+                smoothMouthCurve = smoothMouthCurveState.value,
+                smoothMouthOpen = smoothMouthOpenState.value,
+                smoothMouthSmirk = smoothMouthSmirkState.value,
+                smoothLeftWing = smoothLeftWingState.value,
+                smoothRightWing = smoothRightWingState.value,
+                smoothLeftWingLift = smoothLeftWingLiftState.value,
+                smoothRightWingLift = smoothRightWingLiftState.value,
+                smoothBookAlpha = smoothBookAlphaState.value,
+                smoothAuraAlpha = smoothAuraAlphaState.value,
+                smoothBlushAlpha = smoothBlushAlphaState.value,
+                smoothCrownGlow = smoothCrownGlowState.value,
+                smoothLookX = smoothLookXState.value,
+                smoothLookY = smoothLookYState.value,
+                smoothEyeOpenLeft = smoothEyeOpenLeftState.value,
+                smoothEyeOpenRight = smoothEyeOpenRightState.value,
+                smoothArchLeft = smoothArchLeftState.value,
+                smoothArchRight = smoothArchRightState.value,
+                smoothBrowLiftL = smoothBrowLiftLState.value,
+                smoothBrowTiltL = smoothBrowTiltLState.value,
+                smoothBrowLiftR = smoothBrowLiftRState.value,
+                smoothBrowTiltR = smoothBrowTiltRState.value
+            )
+        }
+    }
+}
+
+private fun computeNovaPose(
+    state: NovaAnimState,
+    reducedMotion: Boolean,
+    preset: NovaPoseTargets.StatePreset,
+    phase: Float,
+    blinkFraction: Float,
+    burstHopVal: Float,
+    burstSquashVal: Float,
+    waveSwingVal: Float,
+    smoothHeadTilt: Float,
+    smoothLean: Float,
+    smoothTuftSpread: Float,
+    smoothMouthCurve: Float,
+    smoothMouthOpen: Float,
+    smoothMouthSmirk: Float,
+    smoothLeftWing: Float,
+    smoothRightWing: Float,
+    smoothLeftWingLift: Float,
+    smoothRightWingLift: Float,
+    smoothBookAlpha: Float,
+    smoothAuraAlpha: Float,
+    smoothBlushAlpha: Float,
+    smoothCrownGlow: Float,
+    smoothLookX: Float,
+    smoothLookY: Float,
+    smoothEyeOpenLeft: Float,
+    smoothEyeOpenRight: Float,
+    smoothArchLeft: Float,
+    smoothArchRight: Float,
+    smoothBrowLiftL: Float,
+    smoothBrowTiltL: Float,
+    smoothBrowLiftR: Float,
+    smoothBrowTiltR: Float
+): NovaPose {
     val waveSin = if (reducedMotion) 0f else sin(phase * 2f * PI.toFloat())
     val waveCos = if (reducedMotion) 1f else cos(phase * 2f * PI.toFloat())
-    val blinkFraction = blinkAnim.value
 
     val dynamicLookX = when {
         reducedMotion -> preset.eyeLookX
@@ -793,23 +883,23 @@ fun rememberNovaCharacterPose(
     val tuftFlutter = if (reducedMotion) 0f else waveSin * when (state) {
         NovaAnimState.CELEBRATING, NovaAnimState.VICTORY, NovaAnimState.DANCING -> 11f
         NovaAnimState.GREETING, NovaAnimState.WELCOME_BACK -> 8f
-        NovaAnimState.FRUSTRATED -> waveSwing.value * 7f
+        NovaAnimState.FRUSTRATED -> waveSwingVal * 7f
         else -> 3.5f
     }
 
     val rightWingWave = when (state) {
-        NovaAnimState.GREETING, NovaAnimState.WELCOME_BACK -> waveSwing.value * 20f + waveSin * 14f
+        NovaAnimState.GREETING, NovaAnimState.WELCOME_BACK -> waveSwingVal * 20f + waveSin * 14f
         NovaAnimState.DANCING -> waveSin * 28f
         NovaAnimState.CELEBRATING, NovaAnimState.VICTORY -> waveSin * 16f
         NovaAnimState.MOTIVATING, NovaAnimState.PROUD -> waveSin * 10f
-        NovaAnimState.SARCASTIC, NovaAnimState.SIDE_EYE -> waveSwing.value * 10f + waveSin * 5f
+        NovaAnimState.SARCASTIC, NovaAnimState.SIDE_EYE -> waveSwingVal * 10f + waveSin * 5f
         else -> waveSin * 3f
     }
     val leftWingWave = when (state) {
         NovaAnimState.DANCING -> -waveSin * 28f
         NovaAnimState.CELEBRATING, NovaAnimState.VICTORY -> -waveSin * 16f
         NovaAnimState.HAPPY -> -waveSin * 10f
-        NovaAnimState.FRUSTRATED -> waveSwing.value * 12f
+        NovaAnimState.FRUSTRATED -> waveSwingVal * 12f
         else -> -waveSin * 2.5f
     }
 
@@ -817,20 +907,20 @@ fun rememberNovaCharacterPose(
 
     return NovaPose(
         state = state,
-        bodyOffsetY = preset.baseOffsetY + breatheY + burstHop.value,
+        bodyOffsetY = preset.baseOffsetY + breatheY + burstHopVal,
         bodyOffsetX = swayX,
-        squashX = preset.squashX - burstSquash.value * 0.65f + breatheSquash,
-        squashY = preset.squashY + burstSquash.value - breatheSquash * 0.8f,
+        squashX = preset.squashX - burstSquashVal * 0.65f + breatheSquash,
+        squashY = preset.squashY + burstSquashVal - breatheSquash * 0.8f,
         headTiltDeg = smoothHeadTilt + trembleTilt + if (reducedMotion) 0f else waveSin * when (state) {
             NovaAnimState.DANCING -> 9f
             NovaAnimState.HAPPY, NovaAnimState.CELEBRATING, NovaAnimState.VICTORY -> 4.5f
-            NovaAnimState.SARCASTIC -> 4f + waveSwing.value * 5f
+            NovaAnimState.SARCASTIC -> 4f + waveSwingVal * 5f
             NovaAnimState.SLEEPING -> 2.2f
             else -> 1.8f
         },
         leanAngleDeg = smoothLean + if (reducedMotion) 0f else when (state) {
             NovaAnimState.DANCING -> waveSin * 7f
-            NovaAnimState.FRUSTRATED -> waveSwing.value * 4f
+            NovaAnimState.FRUSTRATED -> waveSwingVal * 4f
             else -> 0f
         },
         leftTuftDeg = -28f - smoothTuftSpread + tuftFlutter,

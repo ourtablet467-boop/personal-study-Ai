@@ -66,7 +66,11 @@ class ActivityMonitorWorker(
     companion object {
         private const val WORK_NAME = "nova_usage_monitor_sync"
 
+        @Volatile
+        private var lastScheduledEnabled: Boolean? = null
+
         fun schedule(context: Context, enabled: Boolean) {
+            if (lastScheduledEnabled == enabled) return
             val wm = WorkManager.getInstance(context.applicationContext)
             if (enabled) {
                 val req = PeriodicWorkRequestBuilder<ActivityMonitorWorker>(
@@ -80,6 +84,7 @@ class ActivityMonitorWorker(
             } else {
                 wm.cancelUniqueWork(WORK_NAME)
             }
+            lastScheduledEnabled = enabled
         }
     }
 }

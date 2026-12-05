@@ -132,22 +132,14 @@ enum class NovaDestination(
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
         // Configure App Check before Firebase / UI initialization
         configureAppCheck(this, intent)
 
-        enableEdgeToEdge()
-
         setContent {
-            SproutTheme {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.background
-                ) {
-                    AppContent()
-                }
-            }
+            AppContent()
         }
     }
 }
@@ -167,12 +159,19 @@ fun AppContent() {
 
     val user = currentUser
     if (user == null) {
-        AuthScreen(
-            onAuthSuccess = {
-                justSignedIn = true
-                currentUser = Firebase.auth.currentUser
+        SproutTheme {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.background
+            ) {
+                AuthScreen(
+                    onAuthSuccess = {
+                        justSignedIn = true
+                        currentUser = Firebase.auth.currentUser
+                    }
+                )
             }
-        )
+        }
     } else {
         val uid = user.uid
         val displayName = user.displayName.orEmpty().ifBlank { "HSC Scholar" }

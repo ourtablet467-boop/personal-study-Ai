@@ -45,6 +45,12 @@ class NovaNotificationManager(private val context: Context) {
         const val CHANNEL_FOCUS = "nova_focus"
         const val CHANNEL_REPORTS = "nova_reports"
         private const val PERIODIC_REMINDER_WORK = "nova_periodic_accountability_work"
+
+        @Volatile
+        private var channelsEnsured: Boolean = false
+
+        @Volatile
+        private var lastScheduledReminderEnabled: Boolean? = null
     }
 
     fun hasNotificationPermission(): Boolean {
@@ -56,7 +62,11 @@ class NovaNotificationManager(private val context: Context) {
     }
 
     fun ensureChannels() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        if (channelsEnsured) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            channelsEnsured = true
+            return
+        }
         val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             ?: return
 
@@ -84,6 +94,7 @@ class NovaNotificationManager(private val context: Context) {
             }
         )
         channels.forEach { manager.createNotificationChannel(it) }
+        channelsEnsured = true
     }
 
     fun savePreferences(cache: NotificationPreferencesCache) {
@@ -127,6 +138,7 @@ class NovaNotificationManager(private val context: Context) {
 
     fun syncWorkSchedule(remindersEnabled: Boolean) {
         ensureChannels()
+        if (lastScheduledReminderEnabled == remindersEnabled) return
         val workManager = WorkManager.getInstance(appContext)
         if (remindersEnabled) {
             val request = PeriodicWorkRequestBuilder<NovaReminderWorker>(
@@ -140,6 +152,7 @@ class NovaNotificationManager(private val context: Context) {
         } else {
             workManager.cancelUniqueWork(PERIODIC_REMINDER_WORK)
         }
+        lastScheduledReminderEnabled = remindersEnabled
     }
 
     fun postAccountabilityNotification(

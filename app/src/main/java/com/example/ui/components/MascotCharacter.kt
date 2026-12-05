@@ -81,15 +81,16 @@ fun NovaCharacter(
     onTap: (() -> Unit)? = null,
     contentDesc: String = "$companionName study companion in ${state.displayLabel.lowercase()} state"
 ) {
-    val pose = rememberNovaCharacterPose(
+    val poseProvider = rememberNovaPoseProvider(
         state = state,
         reducedMotion = reducedMotion,
         reactionKey = reactionKey
     )
+    val scratch = remember { NovaDrawScratch() }
 
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
+    val pressScaleState = animateFloatAsState(
         targetValue = if (isPressed && onTap != null) 0.92f else 1f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
@@ -118,16 +119,36 @@ fun NovaCharacter(
             .then(interactiveMod)
             .size(size)
             .graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
+                val scale = pressScaleState.value
+                scaleX = scale
+                scaleY = scale
             }
             .semantics { contentDescription = contentDesc },
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            drawNovaCyberOwl(pose = pose)
+            drawNovaCyberOwl(pose = poseProvider(), scratch = scratch)
         }
     }
+}
+
+private class NovaDrawScratch {
+    val torsoPath = Path()
+    val chestV = Path()
+    val visorPath = Path()
+    val earPath = Path()
+    val goldTip = Path()
+    val crownPath = Path()
+    val gemPath = Path()
+    val wingPath = Path()
+    val beakPath = Path()
+    val mouthPath = Path()
+    val eyeArcPath = Path()
+    val eyeClipPath = Path()
+    val browPath = Path()
+    val tearPath = Path()
+    val miniZPath = Path()
+    val sparklePath = Path()
 }
 
 @Composable
@@ -153,7 +174,7 @@ fun SproutMascot(
     )
 }
 
-private fun DrawScope.drawNovaCyberOwl(pose: NovaPose) {
+private fun DrawScope.drawNovaCyberOwl(pose: NovaPose, scratch: NovaDrawScratch) {
     val w = size.width
     val h = size.height
     val cx = w * (0.5f + pose.bodyOffsetX)
@@ -214,21 +235,24 @@ private fun DrawScope.drawNovaCyberOwl(pose: NovaPose) {
                 angleDeg = pose.leftWingAngleDeg,
                 wingLength = w * 0.21f,
                 wingWidth = w * 0.115f,
-                isLeft = true
+                isLeft = true,
+                scratch = scratch
             )
             drawNovaWing(
                 shoulder = Offset(cx + bodyW * 0.45f, bodyCenterY - bodyH * 0.04f - pose.rightWingLift * h * 0.05f),
                 angleDeg = pose.rightWingAngleDeg,
                 wingLength = w * 0.21f,
                 wingWidth = w * 0.115f,
-                isLeft = false
+                isLeft = false,
+                scratch = scratch
             )
 
             // Twin Golden Talons perched at bottom
             drawNovaTalons(cx = cx, footY = bottomY - h * 0.015f, w = w)
 
             // Geometric-Organic Cobalt/Emerald Owl Torso Silhouette
-            val torsoPath = Path().apply {
+            val torsoPath = scratch.torsoPath.apply {
+                reset()
                 moveTo(cx, topY + bodyH * 0.03f)
                 cubicTo(
                     cx + bodyW * 0.34f, topY + bodyH * 0.02f,
@@ -267,7 +291,8 @@ private fun DrawScope.drawNovaCyberOwl(pose: NovaPose) {
             )
 
             // Glowing Emerald V-Chest Emblem (identifiable signature chest armor)
-            val chestV = Path().apply {
+            val chestV = scratch.chestV.apply {
+                reset()
                 moveTo(cx - bodyW * 0.22f, bodyCenterY + bodyH * 0.14f)
                 lineTo(cx, bodyCenterY + bodyH * 0.37f)
                 lineTo(cx + bodyW * 0.22f, bodyCenterY + bodyH * 0.14f)
@@ -295,14 +320,16 @@ private fun DrawScope.drawNovaCyberOwl(pose: NovaPose) {
                     angleDeg = pose.leftTuftDeg,
                     length = h * 0.17f,
                     width = w * 0.10f,
-                    flip = -1f
+                    flip = -1f,
+                    scratch = scratch
                 )
                 drawOwlEarTuft(
                     base = Offset(cx + bodyW * 0.26f, topY + bodyH * 0.12f),
                     angleDeg = pose.rightTuftDeg,
                     length = h * 0.17f,
                     width = w * 0.10f,
-                    flip = 1f
+                    flip = 1f,
+                    scratch = scratch
                 )
 
                 // Signature Crescent Gold Crown Crest
@@ -310,7 +337,8 @@ private fun DrawScope.drawNovaCyberOwl(pose: NovaPose) {
                     center = Offset(cx, topY - h * 0.045f),
                     radius = w * 0.095f,
                     glow = pose.crownGlow,
-                    strokeW = w * 0.015f
+                    strokeW = w * 0.015f,
+                    scratch = scratch
                 )
 
                 // Twin-lobed crisp white Owl Facial Visor Mask
@@ -318,7 +346,8 @@ private fun DrawScope.drawNovaCyberOwl(pose: NovaPose) {
                 val maskH = bodyH * 0.56f
                 val maskTop = headCy - maskH * 0.44f
                 val maskBottom = headCy + maskH * 0.50f
-                val visorPath = Path().apply {
+                val visorPath = scratch.visorPath.apply {
+                    reset()
                     moveTo(cx, headCy - maskH * 0.24f)
                     // Right upper arch
                     cubicTo(
@@ -382,7 +411,8 @@ private fun DrawScope.drawNovaCyberOwl(pose: NovaPose) {
                     headCy = headCy,
                     maskW = maskW,
                     maskH = maskH,
-                    canvasW = w
+                    canvasW = w,
+                    scratch = scratch
                 )
             }
 
@@ -401,7 +431,7 @@ private fun DrawScope.drawNovaCyberOwl(pose: NovaPose) {
     }
 
     // 4. Expressive State Particles (tears, musical notes, confetti, steam, sparkles, Zzz)
-    drawNovaParticles(pose = pose, cx = cx, bodyCenterY = bodyCenterY, w = w, h = h)
+    drawNovaParticles(pose = pose, cx = cx, bodyCenterY = bodyCenterY, w = w, h = h, scratch = scratch)
 }
 
 private fun DrawScope.drawOwlEarTuft(
@@ -409,10 +439,12 @@ private fun DrawScope.drawOwlEarTuft(
     angleDeg: Float,
     length: Float,
     width: Float,
-    flip: Float
+    flip: Float,
+    scratch: NovaDrawScratch
 ) {
     rotate(degrees = angleDeg, pivot = base) {
-        val path = Path().apply {
+        val path = scratch.earPath.apply {
+            reset()
             moveTo(base.x, base.y)
             lineTo(base.x + flip * width * 0.95f, base.y - length * 0.95f)
             lineTo(base.x - flip * width * 0.18f, base.y - length * 0.40f)
@@ -427,7 +459,8 @@ private fun DrawScope.drawOwlEarTuft(
             )
         )
         // Gold inner tip accent
-        val goldTip = Path().apply {
+        val goldTip = scratch.goldTip.apply {
+            reset()
             moveTo(base.x + flip * width * 0.45f, base.y - length * 0.55f)
             lineTo(base.x + flip * width * 0.90f, base.y - length * 0.92f)
             lineTo(base.x + flip * width * 0.12f, base.y - length * 0.48f)
@@ -446,9 +479,11 @@ private fun DrawScope.drawCrescentCrown(
     center: Offset,
     radius: Float,
     glow: Float,
-    strokeW: Float
+    strokeW: Float,
+    scratch: NovaDrawScratch
 ) {
-    val crownPath = Path().apply {
+    val crownPath = scratch.crownPath.apply {
+        reset()
         moveTo(center.x - radius, center.y - radius * 0.55f)
         quadraticTo(center.x - radius * 0.55f, center.y + radius * 0.25f, center.x, center.y - radius * 0.72f)
         quadraticTo(center.x + radius * 0.55f, center.y + radius * 0.25f, center.x + radius, center.y - radius * 0.55f)
@@ -471,7 +506,8 @@ private fun DrawScope.drawCrescentCrown(
     )
     // Center emerald crown jewel
     val gemR = radius * 0.28f * (0.85f + glow * 0.25f)
-    val gem = Path().apply {
+    val gem = scratch.gemPath.apply {
+        reset()
         moveTo(center.x, center.y - gemR)
         lineTo(center.x + gemR * 0.75f, center.y)
         lineTo(center.x, center.y + gemR)
@@ -486,11 +522,13 @@ private fun DrawScope.drawNovaWing(
     angleDeg: Float,
     wingLength: Float,
     wingWidth: Float,
-    isLeft: Boolean
+    isLeft: Boolean,
+    scratch: NovaDrawScratch
 ) {
     rotate(degrees = angleDeg, pivot = shoulder) {
         val dir = if (isLeft) -1f else 1f
-        val wingPath = Path().apply {
+        val wingPath = scratch.wingPath.apply {
+            reset()
             moveTo(shoulder.x, shoulder.y - wingWidth * 0.35f)
             cubicTo(
                 shoulder.x + dir * wingWidth * 1.15f, shoulder.y + wingLength * 0.15f,
@@ -551,7 +589,8 @@ private fun DrawScope.drawOwlFacialRig(
     headCy: Float,
     maskW: Float,
     maskH: Float,
-    canvasW: Float
+    canvasW: Float,
+    scratch: NovaDrawScratch
 ) {
     val eyeDx = maskW * 0.24f
     val eyeY = headCy - maskH * 0.02f
@@ -569,7 +608,8 @@ private fun DrawScope.drawOwlFacialRig(
         archFraction = pose.eyeArchLeft,
         strokeW = strokeW,
         isSleeping = pose.state == NovaAnimState.SLEEPING,
-        isCrying = pose.state == NovaAnimState.CRYING
+        isCrying = pose.state == NovaAnimState.CRYING,
+        scratch = scratch
     )
     drawOwlEye(
         center = Offset(cx + eyeDx, eyeY),
@@ -581,7 +621,8 @@ private fun DrawScope.drawOwlFacialRig(
         archFraction = pose.eyeArchRight,
         strokeW = strokeW,
         isSleeping = pose.state == NovaAnimState.SLEEPING,
-        isCrying = pose.state == NovaAnimState.CRYING
+        isCrying = pose.state == NovaAnimState.CRYING,
+        scratch = scratch
     )
 
     // Bold expressive Eyebrow Ridges
@@ -589,20 +630,23 @@ private fun DrawScope.drawOwlFacialRig(
         center = Offset(cx - eyeDx, eyeY - eyeRadiusY * 1.25f - pose.leftBrowLift * maskH * 0.12f),
         halfWidth = eyeRadiusX * 0.96f,
         tiltDeg = pose.leftBrowTiltDeg,
-        strokeW = strokeW * 1.05f
+        strokeW = strokeW * 1.05f,
+        scratch = scratch
     )
     drawOwlEyebrow(
         center = Offset(cx + eyeDx, eyeY - eyeRadiusY * 1.25f - pose.rightBrowLift * maskH * 0.12f),
         halfWidth = eyeRadiusX * 0.96f,
         tiltDeg = pose.rightBrowTiltDeg,
-        strokeW = strokeW * 1.05f
+        strokeW = strokeW * 1.05f,
+        scratch = scratch
     )
 
     // Golden Owl Beak + Expressive Mouth below beak
     val beakCenter = Offset(cx, headCy + maskH * 0.15f)
     val beakW = maskW * 0.13f
     val beakH = maskH * 0.16f
-    val beakPath = Path().apply {
+    val beakPath = scratch.beakPath.apply {
+        reset()
         moveTo(beakCenter.x - beakW * 0.55f, beakCenter.y - beakH * 0.3f)
         lineTo(beakCenter.x + beakW * 0.55f, beakCenter.y - beakH * 0.3f)
         lineTo(beakCenter.x, beakCenter.y + beakH * 0.72f)
@@ -623,13 +667,15 @@ private fun DrawScope.drawOwlFacialRig(
     val mHalfW = maskW * 0.15f
     val mHeight = maskH * 0.16f
     if (pose.mouthSmirk > 0.50f) {
-        val smirkPath = Path().apply {
+        val smirkPath = scratch.mouthPath.apply {
+            reset()
             moveTo(mouthCenter.x - mHalfW * 0.65f, mouthCenter.y + mHeight * 0.1f)
             quadraticTo(mouthCenter.x + mHalfW * 0.18f, mouthCenter.y + mHeight * 0.38f, mouthCenter.x + mHalfW * 0.85f, mouthCenter.y - mHeight * 0.32f)
         }
         drawPath(smirkPath, color = NovaOutlineInk, style = Stroke(width = strokeW * 0.85f, cap = StrokeCap.Round))
     } else if (pose.mouthOpen >= 0.42f && pose.mouthCurve > 0.35f) {
-        val mPath = Path().apply {
+        val mPath = scratch.mouthPath.apply {
+            reset()
             moveTo(mouthCenter.x - mHalfW * 0.75f, mouthCenter.y - mHeight * 0.1f)
             quadraticTo(mouthCenter.x, mouthCenter.y + mHeight * (0.75f + pose.mouthOpen * 0.5f), mouthCenter.x + mHalfW * 0.75f, mouthCenter.y - mHeight * 0.1f)
             close()
@@ -644,7 +690,8 @@ private fun DrawScope.drawOwlFacialRig(
             size = Size(mHalfW * 0.76f, mHeight * 0.65f)
         )
     } else {
-        val path = Path().apply {
+        val path = scratch.mouthPath.apply {
+            reset()
             moveTo(mouthCenter.x - mHalfW * 0.68f, mouthCenter.y)
             quadraticTo(mouthCenter.x, mouthCenter.y + pose.mouthCurve * mHeight * 0.85f, mouthCenter.x + mHalfW * 0.68f, mouthCenter.y)
         }
@@ -662,10 +709,12 @@ private fun DrawScope.drawOwlEye(
     archFraction: Float,
     strokeW: Float,
     isSleeping: Boolean,
-    isCrying: Boolean
+    isCrying: Boolean,
+    scratch: NovaDrawScratch
 ) {
     if (isSleeping) {
-        val arc = Path().apply {
+        val arc = scratch.eyeArcPath.apply {
+            reset()
             moveTo(center.x - rx * 0.88f, center.y)
             quadraticTo(center.x, center.y + ry * 0.52f, center.x + rx * 0.88f, center.y)
         }
@@ -673,7 +722,8 @@ private fun DrawScope.drawOwlEye(
         return
     }
     if (archFraction > 0.6f) {
-        val arch = Path().apply {
+        val arch = scratch.eyeArcPath.apply {
+            reset()
             moveTo(center.x - rx * 0.90f, center.y + ry * 0.16f)
             quadraticTo(center.x, center.y - ry * 0.70f, center.x + rx * 0.90f, center.y + ry * 0.16f)
         }
@@ -681,7 +731,8 @@ private fun DrawScope.drawOwlEye(
         return
     }
     if (openFraction <= 0.18f) {
-        val blink = Path().apply {
+        val blink = scratch.eyeArcPath.apply {
+            reset()
             moveTo(center.x - rx * 0.85f, center.y + ry * 0.06f)
             quadraticTo(center.x, center.y - ry * 0.22f, center.x + rx * 0.85f, center.y + ry * 0.06f)
         }
@@ -691,7 +742,10 @@ private fun DrawScope.drawOwlEye(
 
     val effectiveRy = (ry * openFraction).coerceAtLeast(ry * 0.30f)
     val eyeRect = Rect(center.x - rx, center.y - effectiveRy, center.x + rx, center.y + effectiveRy)
-    val eyeClip = Path().apply { addOval(eyeRect) }
+    val eyeClip = scratch.eyeClipPath.apply {
+        reset()
+        addOval(eyeRect)
+    }
 
     // Crisp white sclera + dark frame
     drawOval(color = Color.White, topLeft = eyeRect.topLeft, size = eyeRect.size)
@@ -745,10 +799,12 @@ private fun DrawScope.drawOwlEyebrow(
     center: Offset,
     halfWidth: Float,
     tiltDeg: Float,
-    strokeW: Float
+    strokeW: Float,
+    scratch: NovaDrawScratch
 ) {
     rotate(degrees = tiltDeg, pivot = center) {
-        val browPath = Path().apply {
+        val browPath = scratch.browPath.apply {
+            reset()
             moveTo(center.x - halfWidth, center.y + halfWidth * 0.12f)
             quadraticTo(center.x, center.y - halfWidth * 0.24f, center.x + halfWidth, center.y + halfWidth * 0.12f)
         }
@@ -807,7 +863,8 @@ private fun DrawScope.drawNovaParticles(
     cx: Float,
     bodyCenterY: Float,
     w: Float,
-    h: Float
+    h: Float,
+    scratch: NovaDrawScratch
 ) {
     val p = pose.particlePhase
     val wave = sin(p * 2f * PI.toFloat())
@@ -816,9 +873,9 @@ private fun DrawScope.drawNovaParticles(
 
         NovaParticleKind.SPARKLES -> {
             val s = 0.82f + (wave + 1f) * 0.18f
-            drawFourPointSparkle(Offset(cx - w * 0.35f, bodyCenterY - h * 0.26f + wave * h * 0.02f), w * 0.044f * s, NovaGold)
-            drawFourPointSparkle(Offset(cx + w * 0.36f, bodyCenterY - h * 0.22f - wave * h * 0.02f), w * 0.048f * s, NovaEmeraldGlow)
-            drawFourPointSparkle(Offset(cx + w * 0.25f, bodyCenterY - h * 0.40f), w * 0.030f * s, NovaSky)
+            drawFourPointSparkle(Offset(cx - w * 0.35f, bodyCenterY - h * 0.26f + wave * h * 0.02f), w * 0.044f * s, NovaGold, scratch)
+            drawFourPointSparkle(Offset(cx + w * 0.36f, bodyCenterY - h * 0.22f - wave * h * 0.02f), w * 0.048f * s, NovaEmeraldGlow, scratch)
+            drawFourPointSparkle(Offset(cx + w * 0.25f, bodyCenterY - h * 0.40f), w * 0.030f * s, NovaSky, scratch)
         }
 
         NovaParticleKind.THOUGHT_ORBS -> {
@@ -831,26 +888,26 @@ private fun DrawScope.drawNovaParticles(
         NovaParticleKind.SLEEP_Z -> {
             val drift = p * h * 0.05f
             val alpha = (1f - p).coerceIn(0.25f, 0.90f)
-            drawMiniZ(Offset(cx + w * 0.24f, bodyCenterY - h * 0.22f - drift), w * 0.042f, w * 0.014f, alpha)
-            drawMiniZ(Offset(cx + w * 0.34f, bodyCenterY - h * 0.33f - drift * 1.15f), w * 0.056f, w * 0.017f, alpha * 0.9f)
+            drawMiniZ(Offset(cx + w * 0.24f, bodyCenterY - h * 0.22f - drift), w * 0.042f, w * 0.014f, alpha, scratch)
+            drawMiniZ(Offset(cx + w * 0.34f, bodyCenterY - h * 0.33f - drift * 1.15f), w * 0.056f, w * 0.017f, alpha * 0.9f, scratch)
         }
 
         NovaParticleKind.SIDE_GLINT -> {
             val pulse = 0.75f + (wave + 1f) * 0.18f
-            drawFourPointSparkle(Offset(cx + w * 0.32f, bodyCenterY - h * 0.24f), w * 0.040f * pulse, NovaBeakGold)
+            drawFourPointSparkle(Offset(cx + w * 0.32f, bodyCenterY - h * 0.24f), w * 0.040f * pulse, NovaBeakGold, scratch)
         }
 
         NovaParticleKind.MOTIVATE_PULSE -> {
             val pulse = 0.85f + (wave + 1f) * 0.16f
-            drawFourPointSparkle(Offset(cx + w * 0.35f, bodyCenterY - h * 0.26f - wave * h * 0.02f), w * 0.044f * pulse, NovaEmeraldGlow)
-            drawFourPointSparkle(Offset(cx - w * 0.34f, bodyCenterY - h * 0.20f + wave * h * 0.02f), w * 0.030f * pulse, NovaGold)
+            drawFourPointSparkle(Offset(cx + w * 0.35f, bodyCenterY - h * 0.26f - wave * h * 0.02f), w * 0.044f * pulse, NovaEmeraldGlow, scratch)
+            drawFourPointSparkle(Offset(cx - w * 0.34f, bodyCenterY - h * 0.20f + wave * h * 0.02f), w * 0.030f * pulse, NovaGold, scratch)
         }
 
         NovaParticleKind.TEAR_DROPS -> {
             val fall = p * h * 0.22f
             val alpha = (1f - p * 0.65f).coerceIn(0.3f, 0.95f)
-            drawTeardrop(Offset(cx - w * 0.14f, bodyCenterY - h * 0.04f + fall), w * 0.030f, alpha)
-            drawTeardrop(Offset(cx + w * 0.14f, bodyCenterY - h * 0.02f + ((p + 0.5f) % 1f) * h * 0.22f), w * 0.030f, alpha)
+            drawTeardrop(Offset(cx - w * 0.14f, bodyCenterY - h * 0.04f + fall), w * 0.030f, alpha, scratch)
+            drawTeardrop(Offset(cx + w * 0.14f, bodyCenterY - h * 0.02f + ((p + 0.5f) % 1f) * h * 0.22f), w * 0.030f, alpha, scratch)
         }
 
         NovaParticleKind.MUSIC_NOTES -> {
@@ -878,8 +935,9 @@ private fun DrawScope.drawNovaParticles(
     }
 }
 
-private fun DrawScope.drawTeardrop(top: Offset, r: Float, alpha: Float) {
-    val tear = Path().apply {
+private fun DrawScope.drawTeardrop(top: Offset, r: Float, alpha: Float, scratch: NovaDrawScratch) {
+    val tear = scratch.tearPath.apply {
+        reset()
         moveTo(top.x, top.y - r)
         cubicTo(top.x + r * 0.9f, top.y + r * 0.3f, top.x + r * 0.8f, top.y + r * 1.2f, top.x, top.y + r * 1.2f)
         cubicTo(top.x - r * 0.8f, top.y + r * 1.2f, top.x - r * 0.9f, top.y + r * 0.3f, top.x, top.y - r)
@@ -888,8 +946,9 @@ private fun DrawScope.drawTeardrop(top: Offset, r: Float, alpha: Float) {
     drawPath(tear, color = NovaTearBlue.copy(alpha = alpha))
 }
 
-private fun DrawScope.drawMiniZ(origin: Offset, size: Float, strokeWidth: Float, alpha: Float) {
-    val path = Path().apply {
+private fun DrawScope.drawMiniZ(origin: Offset, size: Float, strokeWidth: Float, alpha: Float, scratch: NovaDrawScratch) {
+    val path = scratch.miniZPath.apply {
+        reset()
         moveTo(origin.x, origin.y)
         lineTo(origin.x + size, origin.y)
         lineTo(origin.x, origin.y + size)
@@ -898,8 +957,9 @@ private fun DrawScope.drawMiniZ(origin: Offset, size: Float, strokeWidth: Float,
     drawPath(path, color = NovaSky.copy(alpha = alpha), style = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round))
 }
 
-private fun DrawScope.drawFourPointSparkle(center: Offset, radius: Float, color: Color) {
-    val path = Path().apply {
+private fun DrawScope.drawFourPointSparkle(center: Offset, radius: Float, color: Color, scratch: NovaDrawScratch) {
+    val path = scratch.sparklePath.apply {
+        reset()
         moveTo(center.x, center.y - radius)
         quadraticTo(center.x, center.y, center.x + radius, center.y)
         quadraticTo(center.x, center.y, center.x, center.y + radius)
