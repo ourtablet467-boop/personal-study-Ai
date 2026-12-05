@@ -77,4 +77,20 @@ object DateUtils {
             else -> "Good evening"
         }
     }
+
+    /**
+     * Whole calendar day difference between two YYYY-MM-DD keys (laterKey - earlierKey).
+     * Returns 0 if parsing fails or keys are invalid.
+     */
+    fun daysBetweenDateKeys(earlierKey: String, laterKey: String): Int {
+        if (earlierKey.isBlank() || laterKey.isBlank()) return 0
+        return try {
+            val fmt = dateFormat()
+            val earlyDate = fmt.parse(earlierKey) ?: return 0
+            val lateDate = fmt.parse(laterKey) ?: return 0
+            ((lateDate.time - earlyDate.time) / 86_400_000L).toInt()
+        } catch (_: Exception) {
+            0
+        }
+    }
 }

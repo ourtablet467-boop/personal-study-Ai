@@ -53,8 +53,11 @@ import com.example.model.CompanionMood
 import com.example.model.MessageSender
 import com.example.model.MessageType
 import com.example.model.PersonalityIntensity
+import com.example.ui.components.NovaAnimState
+import com.example.ui.components.NovaCharacter
+import com.example.ui.components.NovaReactionState
 import com.example.ui.components.SproutCard
-import com.example.ui.components.SproutMascot
+import com.example.ui.components.toNovaAnimState
 import com.example.viewmodel.StudyDashboardData
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -68,11 +71,13 @@ fun AiCompanionScreen(
     onNightlyCheckIn: () -> Unit,
     onWeeklyAnalysis: () -> Unit,
     onClearChat: (List<CompanionMessage>) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    novaReactionState: NovaReactionState = NovaReactionState(activeState = displayedMood.toNovaAnimState()),
+    onNovaTapped: () -> Unit = {}
 ) {
     var inputText by remember { mutableStateOf("") }
     val isBusy = aiStreamState is AiStreamState.Loading || aiStreamState is AiStreamState.Streaming
-    val activeMood = if (isBusy) CompanionMood.THINKING else displayedMood
+    val activeNovaState = if (isBusy) NovaAnimState.THINKING else novaReactionState.activeState
     val personality = PersonalityIntensity.fromWire(data.profile.personalityIntensity)
     val reducedMotion = data.profile.reducedMotionEnabled
 
@@ -108,14 +113,17 @@ fun AiCompanionScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        SproutMascot(
-                            mood = activeMood,
-                            size = 120.dp,
+                        NovaCharacter(
+                            state = activeNovaState,
+                            size = 136.dp,
                             reducedMotion = reducedMotion,
-                            companionName = data.profile.companionName
+                            companionName = data.profile.companionName,
+                            reactionKey = novaReactionState.reactionKey,
+                            onTap = onNovaTapped,
+                            modifier = Modifier.testTag("companion_nova_mascot")
                         )
                         Text(
-                            text = data.profile.companionName,
+                            text = "${data.profile.companionName} • ${activeNovaState.displayLabel}",
                             style = MaterialTheme.typography.headlineSmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -230,11 +238,13 @@ fun AiCompanionScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            SproutMascot(
-                                mood = activeMood,
-                                size = 54.dp,
+                            NovaCharacter(
+                                state = activeNovaState,
+                                size = 62.dp,
                                 reducedMotion = reducedMotion,
-                                companionName = data.profile.companionName
+                                companionName = data.profile.companionName,
+                                reactionKey = novaReactionState.reactionKey,
+                                onTap = onNovaTapped
                             )
                             Column {
                                 Text(
@@ -307,11 +317,13 @@ fun AiCompanionScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center
                         ) {
-                            SproutMascot(
-                                mood = CompanionMood.HAPPY,
-                                size = 96.dp,
+                            NovaCharacter(
+                                state = NovaAnimState.GREETING,
+                                size = 112.dp,
                                 reducedMotion = reducedMotion,
-                                companionName = data.profile.companionName
+                                companionName = data.profile.companionName,
+                                reactionKey = novaReactionState.reactionKey,
+                                onTap = onNovaTapped
                             )
                             Spacer(modifier = Modifier.height(12.dp))
                             Text(

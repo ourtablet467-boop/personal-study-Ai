@@ -24,6 +24,20 @@
         "distractionAlertsEnabled": { "type": "boolean" },
         "reducedMotionEnabled": { "type": "boolean" },
         "aiDailyCallLimit": { "type": "integer" },
+        "country": { "type": "string" },
+        "educationBoard": { "type": "string" },
+        "collegeName": { "type": "string" },
+        "academicLevel": { "type": "string" },
+        "academicGroup": { "type": "string" },
+        "examYear": { "type": "integer" },
+        "mainAcademicTarget": { "type": "string" },
+        "admissionGoal": { "type": "string" },
+        "collegeScheduleSummary": { "type": "string" },
+        "preferredLanguage": { "type": "string", "enum": ["EN", "BN"] },
+        "accountabilityMode": { "type": "string", "enum": ["BALANCED", "STRICT", "VERY_STRICT"] },
+        "onboardingCompleted": { "type": "boolean" },
+        "novaSoundEnabled": { "type": "boolean" },
+        "xpPoints": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -201,6 +215,42 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "dateKey", "verifiedFocusSeconds", "manualStudySeconds", "deviceActivityStudySeconds", "distractionSeconds", "completedTopics", "targetMinutes", "targetMet", "createdAt", "updatedAt"]
+    },
+    "PersonalMemory": {
+      "title": "PersonalMemory",
+      "description": "Structured user-owned Know Me academic & routine memory items.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "category": { "type": "string", "enum": ["ACADEMIC", "SCHEDULE", "GOAL", "PREFERENCE", "BEHAVIOR"] },
+        "title": { "type": "string" },
+        "content": { "type": "string" },
+        "source": { "type": "string", "enum": ["USER", "AI_INFERRED", "DOCUMENT", "SYSTEM"] },
+        "confirmedByUser": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "category", "title", "content", "source", "confirmedByUser", "active", "createdAt", "updatedAt"]
+    },
+    "AcademicRecord": {
+      "title": "AcademicRecord",
+      "description": "Exam marks, grades, and score history logged by the student.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "examTitle": { "type": "string" },
+        "subjectName": { "type": "string" },
+        "examDateKey": { "type": "string" },
+        "marks": { "type": "number" },
+        "maxMarks": { "type": "number" },
+        "grade": { "type": "string" },
+        "topicNotes": { "type": "string" },
+        "source": { "type": "string", "enum": ["USER", "AI_INFERRED", "DOCUMENT", "SYSTEM"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "examTitle", "subjectName", "examDateKey", "marks", "maxMarks", "grade", "topicNotes", "source", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -243,6 +293,14 @@
     "/users/{userId}/dailySummaries/{dateKey}": {
       "schema": { "$ref": "#/entities/DailySummaryRecord" },
       "description": "Daily aggregated progress summaries."
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/PersonalMemory" },
+      "description": "Structured user-confirmed Know Me memories."
+    },
+    "/users/{userId}/academicRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/AcademicRecord" },
+      "description": "Exam scores, grades, and topic reflection records."
     }
   }
 }

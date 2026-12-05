@@ -13,16 +13,23 @@ import com.example.core.FocusTimerPersistence
 import com.example.core.FullProgressAnalytics
 import com.example.core.PersistedFocusSession
 import com.example.core.ProgressAnalyticsEngine
+import com.example.data.AcademicMemoryRepository
+import com.example.data.CachedAcademicSnapshot
+import com.example.data.LocalAcademicCache
 import com.example.data.StudyRepository
 import com.example.integrations.AndroidPlatformIntegrationManager
 import com.example.integrations.NoOpPlatformIntegrationBridge
 import com.example.integrations.PlatformIntegrationBridge
+import com.example.model.AcademicRecord
+import com.example.model.AcademicValidation
+import com.example.model.AccountabilityMode
 import com.example.model.ActiveFocusSessionRecord
 import com.example.model.ActivityCategory
 import com.example.model.ActivityEvent
 import com.example.model.ActivityEventSource
 import com.example.model.AiStreamState
 import com.example.model.AppClassificationRule
+import com.example.model.AppLanguage
 import com.example.model.CompanionMessage
 import com.example.model.CompanionMood
 import com.example.model.DailySummaryRecord
@@ -30,13 +37,18 @@ import com.example.model.DayOfWeekKey
 import com.example.model.DevicePlatform
 import com.example.model.FocusOutcome
 import com.example.model.FocusSessionStatus
+import com.example.model.MemoryCategory
+import com.example.model.MemorySource
 import com.example.model.MessageSender
 import com.example.model.MessageType
 import com.example.model.NotificationIntensity
+import com.example.model.OnboardingSubmission
+import com.example.model.PersonalMemory
 import com.example.model.PersonalityIntensity
 import com.example.model.StudyLog
 import com.example.model.StudySubject
 import com.example.model.StudyTopic
+import com.example.model.SyncStatus
 import com.example.model.UiState
 import com.example.model.UserProfile
 import com.example.monitoring.LocalAppUsageSummary
@@ -44,7 +56,15 @@ import com.example.monitoring.UsageMonitorSnapshot
 import com.example.notifications.NotificationPreferencesCache
 import com.example.notifications.NovaNotificationType
 import com.example.shield.FocusShieldStatusMode
+import com.example.ui.components.NovaAnimState
+import com.example.ui.components.NovaAppEvent
+import com.example.ui.components.NovaFullScreenScene
+import com.example.ui.components.NovaReactionResolver
+import com.example.ui.components.NovaReactionState
+import com.example.ui.components.NovaSceneType
+import com.example.ui.components.toCompanionMood
 import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
@@ -129,7 +149,13 @@ data class StudyDashboardData(
     val weeklyConsistency: List<DayConsistencyPoint>,
     val setbackLogs: List<StudyLog>,
     val analytics: FullProgressAnalytics,
-    val recommendedMood: CompanionMood
+    val recommendedMood: CompanionMood,
+    val recommendedNovaState: NovaAnimState = NovaAnimState.IDLE,
+    val daysSinceLastStudyLog: Int = 0,
+    val memories: List<PersonalMemory> = emptyList(),
+    val academicRecords: List<AcademicRecord> = emptyList(),
+    val syncStatus: SyncStatus = SyncStatus.LOCAL_ONLY,
+    val profileCompletenessPercent: Int = 0
 )
 
 class StudyViewModel(
@@ -139,12 +165,74 @@ class StudyViewModel(
     private val defaultDisplayName: String,
     private val timerPersistence: FocusTimerPersistence? = null,
     private val aiGuard: AiUsageGuard? = null,
-    val platformBridge: PlatformIntegrationBridge = NoOpPlatformIntegrationBridge()
+    val platformBridge: PlatformIntegrationBridge = NoOpPlatformIntegrationBridge(),
+    private val academicRepo: AcademicMemoryRepository? = null,
+    private val academicCache: LocalAcademicCache? = null
 ) : ViewModel() {
 
-    private companion object {
-        const val TAG = "StudyViewModel"
-        const val STOP_TIMEOUT_MS = 5000L
+    companion object {
+        private const val TAG = "StudyViewModel"
+        private const val STOP_TIMEOUT_MS = 5000L
+
+        fun formatAcademicContextSummary(data: StudyDashboardData): String {
+            val subjectLines = if (data.subjectProgress.isEmpty()) {
+                "No subjects planned yet."
+            } else {
+                data.subjectProgress.joinToString("\n") { summary ->
+                    "- ${summary.subject.name}: ${summary.actualWeeklyMinutes}m studied / ${summary.plannedWeeklyMinutes}m weekly plan (${summary.completedTopics}/${summary.totalTopics} topics done)"
+                }
+            }
+            val todayTopicLines = if (data.todayTopics.isEmpty()) {
+                "No specific topics scheduled for ${data.todayDayKey.fullLabel}."
+            } else {
+                data.todayTopics.joinToString("\n") { topic ->
+                    "- [${if (topic.completed) "DONE" else "OPEN"}] ${topic.topicTitle} (${topic.chapterTitle.ifBlank { "General" }}, ~${topic.estimatedMinutes}m)"
+                }
+            }
+            val lagging = data.analytics.trendReport.laggingSubjects.joinToString("; ") {
+                "${it.subjectName} (-${it.deficitMinutes}m behind pace)"
+            }.ifBlank { "None" }
+
+            val recentSetbacks = data.setbackLogs.take(3).joinToString("; ") { log ->
+                "${log.dateKey} ${log.subjectName} (${log.focusOutcome}, ${log.distractionMinutes}m distracted)"
+            }.ifBlank { "None logged." }
+
+            val verifiedMin = data.analytics.verifiedStudyMinutesWeek
+            val manualMin = data.analytics.manualStudyMinutesWeek
+
+            val confirmedMemoryLines = data.memories
+                .filter { it.confirmedByUser && it.active }
+                .take(10)
+                .joinToString("\n") { "- [${it.category}] ${it.title}: ${it.content}" }
+                .ifBlank { "No confirmed Know Me notes saved yet." }
+
+            val recordLines = data.academicRecords
+                .take(6)
+                .joinToString("\n") { "- ${it.examDateKey} ${it.subjectName} (${it.examTitle}): ${it.marks}/${it.maxMarks} [${it.grade}]" }
+                .ifBlank { "No exam records logged yet." }
+
+            val p = data.profile
+            return """
+                Learner: ${p.displayName} (Companion: ${p.companionName}, Language: ${p.preferredLanguage}, Mode: ${p.accountabilityMode})
+                Academic Identity: ${p.country} • ${p.academicLevel} ${p.academicGroup} ${p.examYear} • Board: ${p.educationBoard} • College: ${p.collegeName.ifBlank { "Not specified" }}
+                Main Target: ${p.mainAcademicTarget.ifBlank { "Not set" }} | Admission Goal: ${p.admissionGoal.ifBlank { "Not set" }} | Schedule: ${p.collegeScheduleSummary.ifBlank { "Not set" }}
+                Today (${data.todayDayKey.fullLabel}, ${DateUtils.todayDateKey()}): ${data.todayStudiedMinutes} / ${data.todayTargetMinutes}m studied
+                Streak: ${data.currentStreakDays} day(s) | 7d consistency: ${data.analytics.trendReport.consistency7DayPercent}% | 30d consistency: ${data.analytics.trendReport.consistency30DayPercent}%
+                Trend: ${data.analytics.trendReport.trendDirection.label} (${data.analytics.trendReport.weeklyDeltaPercent}% vs prior 7d) | Consecutive missed days: ${data.analytics.trendReport.consecutiveMissedTargetDays}
+                This week verified focus/timer: ${verifiedMin}m | Manual self-logged: ${manualMin}m | Distractions logged: ${data.totalDistractionMinutesThisWeek}m | Device tracked distractions: ${data.analytics.deviceDistractionMinutesWeek}m
+                Lagging subjects: $lagging
+                Topics done overall: ${data.completedTopicsCount}/${data.totalTopicsCount}
+                Confirmed Know Me Memories:
+                $confirmedMemoryLines
+                Recent Academic Records:
+                $recordLines
+                Weekly subjects:
+                $subjectLines
+                Today's planned topics:
+                $todayTopicLines
+                Recent setbacks: $recentSetbacks
+            """.trimIndent()
+        }
     }
 
     private fun <T> Flow<T>.asUiState(errorFallback: String): StateFlow<UiState<T>> =
@@ -174,16 +262,63 @@ class StudyViewModel(
         CoreDataBundle(profileOrNull, subjects, topics, logs, messages)
     }
 
+    private val academicStreams = combine(
+        academicRepo?.observeMemories(currentUserId) ?: flowOf(emptyList()),
+        academicRepo?.observeAcademicRecords(currentUserId) ?: flowOf(emptyList()),
+        academicCache?.observeSnapshot(currentUserId) ?: flowOf(CachedAcademicSnapshot())
+    ) { memories, records, cached ->
+        AcademicBundle(memories, records, cached)
+    }
+
     val dashboardState: StateFlow<UiState<StudyDashboardData>> = combine(
         coreStreams,
         repository.observeActivityEvents(currentUserId),
-        repository.observeAppRules(currentUserId)
-    ) { core, events, rules ->
-        val profile = core.profile ?: UserProfile(
+        repository.observeAppRules(currentUserId),
+        academicStreams
+    ) { core, events, rules, academic ->
+        val cachedProfile = academic.cached.profile
+        val baseProfile = core.profile ?: cachedProfile ?: UserProfile(
             userId = currentUserId,
             displayName = defaultDisplayName.ifBlank { "Learner" }
         )
-        buildDashboardData(profile, core.subjects, core.topics, core.logs, core.messages, events, rules)
+        val mergedProfile = if (
+            cachedProfile != null &&
+            (academic.cached.syncStatus == SyncStatus.PENDING_SYNC || academic.cached.syncStatus == SyncStatus.SYNC_FAILED)
+        ) {
+            baseProfile.copy(
+                displayName = cachedProfile.displayName,
+                collegeName = cachedProfile.collegeName,
+                educationBoard = cachedProfile.educationBoard,
+                examYear = cachedProfile.examYear,
+                mainAcademicTarget = cachedProfile.mainAcademicTarget,
+                admissionGoal = cachedProfile.admissionGoal,
+                collegeScheduleSummary = cachedProfile.collegeScheduleSummary,
+                preferredLanguage = cachedProfile.preferredLanguage,
+                accountabilityMode = cachedProfile.accountabilityMode,
+                onboardingCompleted = cachedProfile.onboardingCompleted
+            )
+        } else {
+            baseProfile
+        }
+        val effectiveMemories = academic.memories.ifEmpty { academic.cached.memories }
+        val effectiveRecords = academic.records.ifEmpty { academic.cached.records }
+        val effectiveSync = if (core.profile != null && academic.cached.syncStatus == SyncStatus.LOCAL_ONLY) {
+            SyncStatus.SYNCED
+        } else {
+            academic.cached.syncStatus
+        }
+        buildDashboardData(
+            profile = mergedProfile,
+            subjects = core.subjects,
+            topics = core.topics,
+            logs = core.logs,
+            messages = core.messages,
+            activityEvents = events,
+            appRules = rules,
+            memories = effectiveMemories,
+            academicRecords = effectiveRecords,
+            syncStatus = effectiveSync
+        )
     }.asUiState("Failed to sync your study workspace.")
 
     private data class CoreDataBundle(
@@ -192,6 +327,12 @@ class StudyViewModel(
         val topics: List<StudyTopic>,
         val logs: List<StudyLog>,
         val messages: List<CompanionMessage>
+    )
+
+    private data class AcademicBundle(
+        val memories: List<PersonalMemory>,
+        val records: List<AcademicRecord>,
+        val cached: CachedAcademicSnapshot
     )
 
     private val _homeAiState = MutableStateFlow<AiStreamState>(AiStreamState.Idle)
@@ -215,14 +356,32 @@ class StudyViewModel(
     private val _aiGuardSnapshot = MutableStateFlow<AiGuardSnapshot?>(null)
     val aiGuardSnapshot: StateFlow<AiGuardSnapshot?> = _aiGuardSnapshot.asStateFlow()
 
+    private val _novaReactionState = MutableStateFlow(
+        NovaReactionState(
+            activeState = NovaAnimState.GREETING,
+            baselineState = NovaAnimState.IDLE,
+            caption = "Hey! Ready for a focused session?",
+            isTransient = true
+        )
+    )
+    val novaReactionState: StateFlow<NovaReactionState> = _novaReactionState.asStateFlow()
+
+    private val _activeFullScreenScene = MutableStateFlow<NovaFullScreenScene?>(null)
+    val activeFullScreenScene: StateFlow<NovaFullScreenScene?> = _activeFullScreenScene.asStateFlow()
+
     private var timerJob: Job? = null
+    private var transientReactionJob: Job? = null
     private var persistedSession: PersistedFocusSession? = null
     private var deviceId: String = "android_device"
     private var hasAutoGeneratedHomeNudge = false
+    private var hasEvaluatedLaunchInactivity = false
+    private var abandonedDateKey: String = DateUtils.todayDateKey()
     private var latestRules: List<AppClassificationRule> = emptyList()
     private var latestProfile: UserProfile? = null
+    private var latestDashboard: StudyDashboardData? = null
 
     init {
+        emitNovaEvent(NovaAppEvent.APP_OPENED)
         viewModelScope.launch {
             deviceId = timerPersistence?.getOrCreateDeviceId() ?: "android_device"
             repository.ensureUserProfile(defaultDisplayName)
@@ -236,15 +395,105 @@ class StudyViewModel(
     }
 
     fun cycleCompanionMoodPreview() {
-        val moods = CompanionMood.entries
-        val current = _manualMoodOverride.value
-        val next = if (current == null) {
-            CompanionMood.HAPPY
-        } else {
-            val nextIdx = (moods.indexOf(current) + 1) % moods.size
-            if (nextIdx == 0) null else moods[nextIdx]
+        onNovaTapped()
+    }
+
+    fun onNovaTapped() {
+        val current = _novaReactionState.value
+        val nextTapCount = current.tapCount + 1
+        val trend = latestDashboard?.analytics?.trendReport?.trendDirection
+            ?: com.example.core.TrendDirection.STEADY
+        val outcome = NovaReactionResolver.resolveTapReaction(
+            tapCount = nextTapCount,
+            currentState = current.activeState,
+            abandonedCountToday = current.abandonedFocusCountToday,
+            trendDirection = trend
+        )
+        _manualMoodOverride.value = outcome.state.toCompanionMood()
+        applyTransientReaction(
+            targetState = outcome.state,
+            caption = outcome.caption,
+            durationMs = outcome.durationMs,
+            tapCountOverride = nextTapCount
+        )
+    }
+
+    fun emitNovaEvent(event: NovaAppEvent) {
+        val today = DateUtils.todayDateKey()
+        val current = _novaReactionState.value
+        val abandonedToday = if (abandonedDateKey == today) current.abandonedFocusCountToday else 0
+        if (abandonedDateKey != today) {
+            abandonedDateKey = today
         }
-        _manualMoodOverride.value = next
+        val nextAbandoned = if (event == NovaAppEvent.FOCUS_ABANDONED) abandonedToday + 1 else abandonedToday
+        val dash = latestDashboard
+        val isTargetMet = (dash?.todayStudiedMinutes ?: 0) >= (dash?.todayTargetMinutes ?: 120)
+        val streakDays = dash?.currentStreakDays ?: 0
+        val trend = dash?.analytics?.trendReport?.trendDirection ?: com.example.core.TrendDirection.STEADY
+
+        val outcome = NovaReactionResolver.resolveEventReaction(
+            event = event,
+            abandonedCountToday = nextAbandoned,
+            isTargetMet = isTargetMet,
+            streakDays = streakDays,
+            trendDirection = trend
+        )
+        applyTransientReaction(
+            targetState = outcome.state,
+            caption = outcome.caption,
+            durationMs = outcome.durationMs,
+            abandonedOverride = nextAbandoned
+        )
+    }
+
+    private fun applyTransientReaction(
+        targetState: NovaAnimState,
+        caption: String,
+        durationMs: Long,
+        abandonedOverride: Int? = null,
+        tapCountOverride: Int? = null
+    ) {
+        transientReactionJob?.cancel()
+        val nextKey = _novaReactionState.value.reactionKey + 1L
+        _novaReactionState.update { state ->
+            state.copy(
+                activeState = targetState,
+                caption = caption,
+                reactionKey = nextKey,
+                isTransient = true,
+                abandonedFocusCountToday = abandonedOverride ?: state.abandonedFocusCountToday,
+                tapCount = tapCountOverride ?: state.tapCount
+            )
+        }
+        transientReactionJob = viewModelScope.launch {
+            delay(durationMs)
+            _manualMoodOverride.value = null
+            _novaReactionState.update { state ->
+                if (state.reactionKey != nextKey) {
+                    state
+                } else {
+                    val dash = latestDashboard
+                    val baseline = dash?.recommendedNovaState ?: state.baselineState
+                    val baseCaption = if (dash != null) {
+                        NovaReactionResolver.resolveBaselineCaption(
+                            state = baseline,
+                            companionName = dash.profile.companionName,
+                            todayStudiedMinutes = dash.todayStudiedMinutes,
+                            todayTargetMinutes = dash.todayTargetMinutes,
+                            trendDirection = dash.analytics.trendReport.trendDirection
+                        )
+                    } else {
+                        "Ready when you are."
+                    }
+                    state.copy(
+                        activeState = baseline,
+                        baselineState = baseline,
+                        caption = baseCaption,
+                        isTransient = false
+                    )
+                }
+            }
+        }
     }
 
     fun refreshPlatformStatus(
@@ -326,7 +575,10 @@ class StudyViewModel(
         logs: List<StudyLog>,
         messages: List<CompanionMessage>,
         activityEvents: List<ActivityEvent>,
-        appRules: List<AppClassificationRule>
+        appRules: List<AppClassificationRule>,
+        memories: List<PersonalMemory> = emptyList(),
+        academicRecords: List<AcademicRecord> = emptyList(),
+        syncStatus: SyncStatus = SyncStatus.LOCAL_ONLY
     ): StudyDashboardData {
         latestProfile = profile
         latestRules = appRules
@@ -408,17 +660,29 @@ class StudyViewModel(
             FocusOutcome.fromWire(it.focusOutcome) == FocusOutcome.SETBACK
         } && todayStudiedMinutes < (todayTargetMinutes / 2)
 
-        val hour = DateUtils.currentHourOfDay()
-        val recommendedMood = when {
-            _focusState.value.isActive && _focusState.value.isRunning -> CompanionMood.FOCUSED
-            todayStudiedMinutes >= todayTargetMinutes && todayTargetMinutes > 0 -> CompanionMood.CELEBRATING
-            todaySetbackOnly -> CompanionMood.DISAPPOINTED
-            analytics.trendReport.consecutiveMissedTargetDays >= 2 -> CompanionMood.WORRIED
-            hour >= 22 || hour < 5 -> CompanionMood.SLEEPING
-            analytics.trendReport.recoveryCountAfterSetbacks > 0 && todayStudiedMinutes > 0 -> CompanionMood.MOTIVATING
-            todayStudiedMinutes > 0 || streak > 0 -> CompanionMood.HAPPY
-            else -> CompanionMood.IDLE
+        val latestLogDateKey = logs.maxOfOrNull { it.dateKey }.orEmpty()
+        val daysSinceLastStudyLog = if (latestLogDateKey.isNotBlank()) {
+            DateUtils.daysBetweenDateKeys(latestLogDateKey, todayKey).coerceAtLeast(0)
+        } else {
+            0
         }
+
+        val hour = DateUtils.currentHourOfDay()
+        val focusNow = _focusState.value
+        val recommendedNovaState = NovaReactionResolver.resolveBaselineState(
+            isFocusRunning = focusNow.isRunning,
+            isFocusActive = focusNow.isActive,
+            focusDistractionMinutes = focusNow.distractionMinutes,
+            todayStudiedMinutes = todayStudiedMinutes,
+            todayTargetMinutes = todayTargetMinutes,
+            todaySetbackOnly = todaySetbackOnly,
+            consecutiveMissedTargetDays = analytics.trendReport.consecutiveMissedTargetDays,
+            recoveryCountAfterSetbacks = analytics.trendReport.recoveryCountAfterSetbacks,
+            trendDirection = analytics.trendReport.trendDirection,
+            currentHourOfDay = hour,
+            currentStreakDays = streak
+        )
+        val recommendedMood = recommendedNovaState.toCompanionMood()
 
         platformBridge.syncNotifications(
             NotificationPreferencesCache(
@@ -439,7 +703,14 @@ class StudyViewModel(
         )
         platformBridge.configureShieldMaster(profile.appBlockHookEnabled, appRules)
 
-        return StudyDashboardData(
+        val completeness = AcademicValidation.computeProfileCompleteness(
+            profile = profile,
+            memories = memories,
+            records = academicRecords,
+            subjects = subjects
+        )
+
+        val result = StudyDashboardData(
             profile = profile,
             subjects = subjects,
             topics = topics,
@@ -461,51 +732,48 @@ class StudyViewModel(
             weeklyConsistency = weeklyConsistency,
             setbackLogs = setbackLogs,
             analytics = analytics,
-            recommendedMood = recommendedMood
+            recommendedMood = recommendedMood,
+            recommendedNovaState = recommendedNovaState,
+            daysSinceLastStudyLog = daysSinceLastStudyLog,
+            memories = memories,
+            academicRecords = academicRecords,
+            syncStatus = syncStatus,
+            profileCompletenessPercent = completeness
         )
-    }
+        latestDashboard = result
 
-    fun buildAcademicContextSummary(data: StudyDashboardData): String {
-        val subjectLines = if (data.subjectProgress.isEmpty()) {
-            "No subjects planned yet."
-        } else {
-            data.subjectProgress.joinToString("\n") { summary ->
-                "- ${summary.subject.name}: ${summary.actualWeeklyMinutes}m studied / ${summary.plannedWeeklyMinutes}m weekly plan (${summary.completedTopics}/${summary.totalTopics} topics done)"
+        val baselineCaption = NovaReactionResolver.resolveBaselineCaption(
+            state = recommendedNovaState,
+            companionName = profile.companionName,
+            todayStudiedMinutes = todayStudiedMinutes,
+            todayTargetMinutes = todayTargetMinutes,
+            trendDirection = analytics.trendReport.trendDirection
+        )
+        _novaReactionState.update { state ->
+            if (state.isTransient) {
+                state.copy(baselineState = recommendedNovaState)
+            } else {
+                state.copy(
+                    activeState = recommendedNovaState,
+                    baselineState = recommendedNovaState,
+                    caption = baselineCaption
+                )
             }
         }
-        val todayTopicLines = if (data.todayTopics.isEmpty()) {
-            "No specific topics scheduled for ${data.todayDayKey.fullLabel}."
-        } else {
-            data.todayTopics.joinToString("\n") { topic ->
-                "- [${if (topic.completed) "DONE" else "OPEN"}] ${topic.topicTitle} (${topic.chapterTitle.ifBlank { "General" }}, ~${topic.estimatedMinutes}m)"
+
+        if (!hasEvaluatedLaunchInactivity && logs.isNotEmpty()) {
+            hasEvaluatedLaunchInactivity = true
+            when {
+                daysSinceLastStudyLog >= 2 -> emitNovaEvent(NovaAppEvent.RETURNED_AFTER_INACTIVITY)
+                analytics.trendReport.consecutiveMissedTargetDays >= 2 -> emitNovaEvent(NovaAppEvent.MISSED_TARGET)
             }
         }
-        val lagging = data.analytics.trendReport.laggingSubjects.joinToString("; ") {
-            "${it.subjectName} (-${it.deficitMinutes}m behind pace)"
-        }.ifBlank { "None" }
 
-        val recentSetbacks = data.setbackLogs.take(3).joinToString("; ") { log ->
-            "${log.dateKey} ${log.subjectName} (${log.focusOutcome}, ${log.distractionMinutes}m distracted)"
-        }.ifBlank { "None logged." }
-
-        val verifiedMin = data.analytics.verifiedStudyMinutesWeek
-        val manualMin = data.analytics.manualStudyMinutesWeek
-
-        return """
-            Learner: ${data.profile.displayName} (Companion: ${data.profile.companionName})
-            Today (${data.todayDayKey.fullLabel}, ${DateUtils.todayDateKey()}): ${data.todayStudiedMinutes} / ${data.todayTargetMinutes}m studied
-            Streak: ${data.currentStreakDays} day(s) | 7d consistency: ${data.analytics.trendReport.consistency7DayPercent}% | 30d consistency: ${data.analytics.trendReport.consistency30DayPercent}%
-            Trend: ${data.analytics.trendReport.trendDirection.label} (${data.analytics.trendReport.weeklyDeltaPercent}% vs prior 7d) | Consecutive missed days: ${data.analytics.trendReport.consecutiveMissedTargetDays}
-            This week verified focus/timer: ${verifiedMin}m | Manual self-logged: ${manualMin}m | Distractions logged: ${data.totalDistractionMinutesThisWeek}m | Device tracked distractions: ${data.analytics.deviceDistractionMinutesWeek}m
-            Lagging subjects: $lagging
-            Topics done overall: ${data.completedTopicsCount}/${data.totalTopicsCount}
-            Weekly subjects:
-            $subjectLines
-            Today's planned topics:
-            $todayTopicLines
-            Recent setbacks: $recentSetbacks
-        """.trimIndent()
+        return result
     }
+
+    fun buildAcademicContextSummary(data: StudyDashboardData): String =
+        formatAcademicContextSummary(data)
 
     fun maybeGenerateInitialHomeNudge(data: StudyDashboardData) {
         if (hasAutoGeneratedHomeNudge || _homeAiState.value !is AiStreamState.Idle) return
@@ -600,6 +868,7 @@ class StudyViewModel(
             }
 
             _companionAiState.value = AiStreamState.Loading
+            emitNovaEvent(NovaAppEvent.AI_MESSAGE_SENT)
             try {
                 val reply = when (messageType) {
                     MessageType.MOTIVATION -> aiService.streamMotivation(
@@ -633,6 +902,7 @@ class StudyViewModel(
                         messageType = messageType
                     )
                     _companionAiState.value = AiStreamState.Idle
+                    emitNovaEvent(NovaAppEvent.AI_REPLY_RECEIVED)
                 } else {
                     _companionAiState.value = AiStreamState.Error("${data.profile.companionName} returned an empty reply.")
                 }
@@ -689,6 +959,7 @@ class StudyViewModel(
 
         viewModelScope.launch {
             _companionAiState.value = AiStreamState.Loading
+            emitNovaEvent(NovaAppEvent.AI_MESSAGE_SENT)
             try {
                 val reply = runner(contextSummary, intensity, data.profile.companionName) { partial ->
                     _companionAiState.value = AiStreamState.Streaming(partial)
@@ -703,6 +974,7 @@ class StudyViewModel(
                         messageType = messageType
                     )
                     _companionAiState.value = AiStreamState.Idle
+                    emitNovaEvent(NovaAppEvent.AI_REPLY_RECEIVED)
                 } else if (reply.isNotBlank()) {
                     _companionAiState.value = AiStreamState.Idle
                     _actionBanner.value = "Same check-in already posted recently."
@@ -799,6 +1071,7 @@ class StudyViewModel(
 
         platformBridge.armFocusShield(cleanSubject, cleanTarget, latestRules)
         refreshPlatformStatus()
+        emitNovaEvent(NovaAppEvent.FOCUS_STARTED)
         viewModelScope.launch {
             timerPersistence?.save(session)
             repository.upsertActiveFocusSession(
@@ -837,6 +1110,9 @@ class StudyViewModel(
             elapsedSeconds = next.computeElapsedSeconds()
         )
         refreshPlatformStatus()
+        emitNovaEvent(
+            if (next.status == FocusSessionStatus.ACTIVE) NovaAppEvent.FOCUS_STARTED else NovaAppEvent.FOCUS_PAUSED
+        )
         viewModelScope.launch {
             timerPersistence?.save(next)
             repository.upsertActiveFocusSession(
@@ -864,6 +1140,9 @@ class StudyViewModel(
         val next = active.copy(distractionMinutes = updatedDistraction)
         persistedSession = next
         _focusState.update { it.copy(distractionMinutes = updatedDistraction) }
+        if (updatedDistraction >= 3) {
+            emitNovaEvent(NovaAppEvent.SHIELD_BLOCKED)
+        }
         viewModelScope.launch { timerPersistence?.save(next) }
     }
 
@@ -874,6 +1153,7 @@ class StudyViewModel(
         platformBridge.disarmFocusShield()
         _focusState.value = FocusSessionState()
         refreshPlatformStatus()
+        emitNovaEvent(NovaAppEvent.FOCUS_ABANDONED)
         viewModelScope.launch {
             timerPersistence?.clear()
             if (activeId.isNotBlank()) {
@@ -934,10 +1214,15 @@ class StudyViewModel(
             if (result.isFailure) {
                 _actionBanner.value = result.exceptionOrNull()?.localizedMessage ?: "Failed to save study log."
             } else {
-                _manualMoodOverride.value = if (outcome == FocusOutcome.COMPLETED) {
-                    CompanionMood.CELEBRATING
+                val dash = latestDashboard
+                val willMeetTarget = ((dash?.todayStudiedMinutes ?: 0) + elapsedMinutes.toInt()) >=
+                    (dash?.todayTargetMinutes ?: 120)
+                if (outcome == FocusOutcome.COMPLETED) {
+                    emitNovaEvent(
+                        if (willMeetTarget) NovaAppEvent.DAILY_TARGET_MET else NovaAppEvent.FOCUS_COMPLETED
+                    )
                 } else {
-                    CompanionMood.DISAPPOINTED
+                    emitNovaEvent(NovaAppEvent.MISSED_TARGET)
                 }
                 val timeDesc = if (elapsedMinutes > 0) "${elapsedMinutes}m" else "${exactSeconds}s"
                 _actionBanner.value = "Logged $timeDesc (${finalStatus.name.lowercase()}) for $subjectName."
@@ -984,6 +1269,8 @@ class StudyViewModel(
             val res = repository.addSubject(name, colorIndex, weeklyTargetHours, plannedDays)
             if (res.isFailure) {
                 _actionBanner.value = res.exceptionOrNull()?.localizedMessage ?: "Could not add subject."
+            } else {
+                emitNovaEvent(NovaAppEvent.WEEKLY_PLAN_SAVED)
             }
         }
     }
@@ -1009,15 +1296,20 @@ class StudyViewModel(
             val res = repository.addTopic(subjectId, chapterTitle, topicTitle, dayOfWeek, estimatedMinutes)
             if (res.isFailure) {
                 _actionBanner.value = res.exceptionOrNull()?.localizedMessage ?: "Could not add topic."
+            } else {
+                emitNovaEvent(NovaAppEvent.WEEKLY_PLAN_SAVED)
             }
         }
     }
 
     fun toggleTopicCompleted(topic: StudyTopic) {
+        val nextCompleted = !topic.completed
         viewModelScope.launch {
-            val res = repository.toggleTopicCompleted(topic.id, !topic.completed)
+            val res = repository.toggleTopicCompleted(topic.id, nextCompleted)
             if (res.isFailure) {
                 _actionBanner.value = res.exceptionOrNull()?.localizedMessage ?: "Could not update task."
+            } else if (nextCompleted) {
+                emitNovaEvent(NovaAppEvent.TOPIC_COMPLETED)
             }
         }
     }
@@ -1058,6 +1350,13 @@ class StudyViewModel(
             if (res.isFailure) {
                 _actionBanner.value = res.exceptionOrNull()?.localizedMessage ?: "Could not record session."
             } else {
+                val dash = latestDashboard
+                val willMeet = ((dash?.todayStudiedMinutes ?: 0) + studiedMinutes) >= (dash?.todayTargetMinutes ?: 120)
+                if (outcome == FocusOutcome.COMPLETED) {
+                    emitNovaEvent(if (willMeet) NovaAppEvent.DAILY_TARGET_MET else NovaAppEvent.FOCUS_COMPLETED)
+                } else {
+                    emitNovaEvent(NovaAppEvent.MISSED_TARGET)
+                }
                 _actionBanner.value = "Logged ${studiedMinutes}m manual session."
             }
         }
@@ -1153,7 +1452,196 @@ class StudyViewModel(
             if (res.isFailure) {
                 _actionBanner.value = res.exceptionOrNull()?.localizedMessage ?: "Failed to add sample plan."
             } else {
+                emitNovaEvent(NovaAppEvent.WEEKLY_PLAN_SAVED)
                 _actionBanner.value = "Starter sample subjects added."
+            }
+        }
+    }
+
+    // --- PART 1 Onboarding, Know Me Memories, Exam Records & Full-Screen Scenes ---
+
+    fun showFullScreenScene(type: NovaSceneType, data: StudyDashboardData) {
+        val cName = data.profile.companionName.ifBlank { "NOVA" }
+        val lang = AppLanguage.fromWire(data.profile.preferredLanguage)
+        val scene = when (type) {
+            NovaSceneType.WELCOME -> NovaFullScreenScene(
+                type = type,
+                title = if (lang == AppLanguage.BN) "স্বাগতম, ${data.profile.displayName}!" else "Welcome back, ${data.profile.displayName}!",
+                shortCaption = if (lang == AppLanguage.BN) "HSC 2027 প্রস্তুতি শুরু করি। আজকের লক্ষ্য ${data.todayTargetMinutes} মিনিট।" else "$cName is ready. Today's goal: ${data.todayTargetMinutes}m.",
+                primaryActionLabel = if (lang == AppLanguage.BN) "ফোকাস শুরু" else "Start 25m Focus",
+                secondaryActionLabel = if (lang == AppLanguage.BN) "এড়িয়ে যান" else "Skip"
+            )
+            NovaSceneType.ACHIEVEMENT -> NovaFullScreenScene(
+                type = type,
+                title = if (lang == AppLanguage.BN) "দারুণ অর্জন!" else "Victory Unlocked!",
+                shortCaption = "${data.todayStudiedMinutes}m focused • ${data.currentStreakDays}-day streak.",
+                primaryActionLabel = if (lang == AppLanguage.BN) "হোমে ফিরুন" else "Keep Momentum",
+                secondaryActionLabel = if (lang == AppLanguage.BN) "বন্ধ করুন" else "Close"
+            )
+            NovaSceneType.DISAPPOINTMENT -> NovaFullScreenScene(
+                type = type,
+                title = if (lang == AppLanguage.BN) "সাবধান, লক্ষ্য পিছিয়ে পড়ছে!" else "Pace Slipped!",
+                shortCaption = "${data.todayStudiedMinutes}/${data.todayTargetMinutes}m logged today. Reset with 15m now.",
+                primaryActionLabel = if (lang == AppLanguage.BN) "১৫ মি. ফোকাস" else "15m Recovery Sprint",
+                secondaryActionLabel = if (lang == AppLanguage.BN) "পরে" else "Dismiss"
+            )
+            NovaSceneType.MOTIVATION -> NovaFullScreenScene(
+                type = type,
+                title = if (lang == AppLanguage.BN) "HSC ২০২৭ বুস্ট!" else "Lock In Now",
+                shortCaption = data.profile.admissionGoal.takeIf { it.isNotBlank() }?.let { "Target: $it. Earn every minute!" }
+                    ?: "25 focused minutes right now beats 2 hours of regret tonight.",
+                primaryActionLabel = if (lang == AppLanguage.BN) "ফোকাস শুরু" else "Start Focus Sprint",
+                secondaryActionLabel = if (lang == AppLanguage.BN) "বন্ধ করুন" else "Close"
+            )
+            NovaSceneType.WEEKLY_REVIEW -> NovaFullScreenScene(
+                type = type,
+                title = if (lang == AppLanguage.BN) "সাপ্তাহিক রিপোর্ট" else "Weekly Check-In",
+                shortCaption = "${data.totalStudiedMinutesThisWeek}m this week • ${data.analytics.trendReport.consistency7DayPercent}% consistency.",
+                primaryActionLabel = if (lang == AppLanguage.BN) "চ্যাটে দেখুন" else "Ask NOVA in Chat",
+                secondaryActionLabel = if (lang == AppLanguage.BN) "বন্ধ করুন" else "Close"
+            )
+            NovaSceneType.FRIDAY_EXAM -> NovaFullScreenScene(
+                type = type,
+                title = if (lang == AppLanguage.BN) "শুক্রবার চেক-ইন" else "Friday Exam Readiness",
+                shortCaption = "PART 3 weekly accountability check-ins launch soon. Keep logging scores!",
+                primaryActionLabel = if (lang == AppLanguage.BN) "পরীক্ষার ফল দেখুন" else "Open Exam Records",
+                secondaryActionLabel = if (lang == AppLanguage.BN) "বন্ধ করুন" else "Close"
+            )
+        }
+        _activeFullScreenScene.value = scene
+    }
+
+    fun dismissFullScreenScene() {
+        _activeFullScreenScene.value = null
+    }
+
+    fun completeOnboarding(currentProfile: UserProfile, submission: OnboardingSubmission) {
+        viewModelScope.launch {
+            val res = academicRepo?.saveOnboardingProfile(currentProfile, submission)
+                ?: Result.failure(IllegalStateException("Memory repository unavailable"))
+            if (res.isFailure) {
+                _actionBanner.value = "Saved locally — cloud sync pending."
+            } else {
+                _actionBanner.value = "Welcome aboard, ${submission.displayName}!"
+            }
+            // Optionally add selected starter HSC Science subjects if user currently has none
+            if (submission.focusSubjectHints.isNotEmpty() && (latestDashboard?.subjects?.isEmpty() == true)) {
+                submission.focusSubjectHints.take(5).forEachIndexed { idx, subjectName ->
+                    repository.addSubject(
+                        name = subjectName,
+                        colorIndex = idx % 6,
+                        weeklyTargetHours = 4.0,
+                        plannedDays = listOf(DayOfWeekKey.SAT, DayOfWeekKey.MON, DayOfWeekKey.WED)
+                    )
+                }
+            }
+            emitNovaEvent(NovaAppEvent.SIGNED_IN)
+        }
+    }
+
+    fun skipOnboarding(currentProfile: UserProfile) {
+        val quick = OnboardingSubmission(
+            displayName = currentProfile.displayName.ifBlank { defaultDisplayName },
+            educationBoard = currentProfile.educationBoard.ifBlank { "Dhaka" },
+            collegeName = currentProfile.collegeName,
+            examYear = currentProfile.examYear.toInt().takeIf { it in 2025..2035 } ?: 2027,
+            mainAcademicTarget = currentProfile.mainAcademicTarget,
+            admissionGoal = currentProfile.admissionGoal,
+            collegeScheduleSummary = currentProfile.collegeScheduleSummary,
+            dailyTargetMinutes = currentProfile.dailyTargetMinutes.toInt().coerceIn(15, 360),
+            weeklyTargetHours = currentProfile.weeklyTargetHours.toInt().coerceIn(1, 60),
+            preferredLanguage = AppLanguage.fromWire(currentProfile.preferredLanguage),
+            accountabilityMode = AccountabilityMode.fromWire(currentProfile.accountabilityMode)
+        )
+        completeOnboarding(currentProfile, quick)
+    }
+
+    fun setLanguageAndMode(profile: UserProfile, language: AppLanguage, mode: AccountabilityMode) {
+        viewModelScope.launch {
+            val res = academicRepo?.updateLanguageAndMode(profile, language, mode)
+            if (res?.isFailure == true) {
+                _actionBanner.value = "Updated offline cache — cloud sync pending."
+            } else {
+                _actionBanner.value = "${language.displayLabel} • ${mode.label}"
+            }
+        }
+    }
+
+    fun saveMemory(
+        existingId: String = "",
+        category: MemoryCategory,
+        title: String,
+        content: String,
+        source: MemorySource = MemorySource.USER,
+        confirmedByUser: Boolean = true
+    ) {
+        viewModelScope.launch {
+            val res = academicRepo?.upsertMemory(
+                existingId = existingId,
+                category = category,
+                title = title,
+                content = content,
+                source = source,
+                confirmedByUser = confirmedByUser
+            )
+            _actionBanner.value = if (res?.isSuccess == true) {
+                "Memory saved."
+            } else {
+                res?.exceptionOrNull()?.localizedMessage ?: "Saved offline (pending sync)."
+            }
+        }
+    }
+
+    fun confirmMemory(memory: PersonalMemory) {
+        viewModelScope.launch {
+            val res = academicRepo?.confirmMemory(memory)
+            if (res?.isSuccess == true) {
+                _actionBanner.value = "Confirmed for NOVA memory."
+            }
+        }
+    }
+
+    fun deleteMemory(memoryId: String) {
+        viewModelScope.launch {
+            val res = academicRepo?.deleteMemory(memoryId)
+            if (res?.isSuccess == true) {
+                _actionBanner.value = "Memory removed."
+            }
+        }
+    }
+
+    fun saveAcademicRecord(
+        existingId: String = "",
+        examTitle: String,
+        subjectName: String,
+        examDateKey: String,
+        marks: Double,
+        maxMarks: Double,
+        topicNotes: String
+    ) {
+        viewModelScope.launch {
+            val res = academicRepo?.upsertAcademicRecord(
+                existingId = existingId,
+                examTitle = examTitle,
+                subjectName = subjectName,
+                examDateKey = examDateKey,
+                marks = marks,
+                maxMarks = maxMarks,
+                topicNotes = topicNotes
+            )
+            _actionBanner.value = if (res?.isSuccess == true) {
+                "Exam record saved."
+            } else {
+                res?.exceptionOrNull()?.localizedMessage ?: "Check exam marks & date."
+            }
+        }
+    }
+
+    fun deleteAcademicRecord(recordId: String) {
+        viewModelScope.launch {
+            val res = academicRepo?.deleteAcademicRecord(recordId)
+            if (res?.isSuccess == true) {
+                _actionBanner.value = "Exam record removed."
             }
         }
     }

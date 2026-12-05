@@ -27,8 +27,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.MainActivity
-import com.example.model.CompanionMood
-import com.example.ui.components.SproutMascot
+import com.example.ui.components.NovaAnimState
+import com.example.ui.components.NovaCharacter
 import com.example.ui.theme.SproutTheme
 
 class FocusShieldActivity : ComponentActivity() {
@@ -71,9 +71,9 @@ class FocusShieldActivity : ComponentActivity() {
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(16.dp)
                             ) {
-                                SproutMascot(
-                                    mood = CompanionMood.WORRIED,
-                                    size = 112.dp,
+                                NovaCharacter(
+                                    state = NovaAnimState.SARCASTIC,
+                                    size = 128.dp,
                                     companionName = "NOVA"
                                 )
 

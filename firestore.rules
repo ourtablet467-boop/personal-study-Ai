@@ -64,7 +64,21 @@ service cloud.firestore {
              (!('weeklyReportEnabled' in data) || data.weeklyReportEnabled is bool) &&
              (!('distractionAlertsEnabled' in data) || data.distractionAlertsEnabled is bool) &&
              (!('reducedMotionEnabled' in data) || data.reducedMotionEnabled is bool) &&
-             (!('aiDailyCallLimit' in data) || (data.aiDailyCallLimit is int && data.aiDailyCallLimit >= 1 && data.aiDailyCallLimit <= 100));
+             (!('aiDailyCallLimit' in data) || (data.aiDailyCallLimit is int && data.aiDailyCallLimit >= 1 && data.aiDailyCallLimit <= 100)) &&
+             (!('country' in data) || (data.country is string && data.country.size() <= 60)) &&
+             (!('educationBoard' in data) || (data.educationBoard is string && data.educationBoard.size() <= 60)) &&
+             (!('collegeName' in data) || (data.collegeName is string && data.collegeName.size() <= 120)) &&
+             (!('academicLevel' in data) || (data.academicLevel is string && data.academicLevel.size() <= 40)) &&
+             (!('academicGroup' in data) || (data.academicGroup is string && data.academicGroup.size() <= 40)) &&
+             (!('examYear' in data) || (data.examYear is int && data.examYear >= 2024 && data.examYear <= 2040)) &&
+             (!('mainAcademicTarget' in data) || (data.mainAcademicTarget is string && data.mainAcademicTarget.size() <= 120)) &&
+             (!('admissionGoal' in data) || (data.admissionGoal is string && data.admissionGoal.size() <= 120)) &&
+             (!('collegeScheduleSummary' in data) || (data.collegeScheduleSummary is string && data.collegeScheduleSummary.size() <= 180)) &&
+             (!('preferredLanguage' in data) || (data.preferredLanguage in ['EN', 'BN'])) &&
+             (!('accountabilityMode' in data) || (data.accountabilityMode in ['BALANCED', 'STRICT', 'VERY_STRICT'])) &&
+             (!('onboardingCompleted' in data) || data.onboardingCompleted is bool) &&
+             (!('novaSoundEnabled' in data) || data.novaSoundEnabled is bool) &&
+             (!('xpPoints' in data) || (data.xpPoints is int && data.xpPoints >= 0 && data.xpPoints <= 10000000));
     }
 
     function isValidStudySubject(data) {
@@ -174,6 +188,32 @@ service cloud.firestore {
              data.targetMet is bool;
     }
 
+    function isValidMemorySource(src) {
+      return src in ['USER', 'AI_INFERRED', 'DOCUMENT', 'SYSTEM'];
+    }
+
+    function isValidPersonalMemory(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.category in ['ACADEMIC', 'SCHEDULE', 'GOAL', 'PREFERENCE', 'BEHAVIOR'] &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
+             data.content is string && data.content.size() >= 1 && data.content.size() <= 400 &&
+             isValidMemorySource(data.source) &&
+             data.confirmedByUser is bool &&
+             data.active is bool;
+    }
+
+    function isValidAcademicRecord(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.examTitle is string && data.examTitle.size() >= 1 && data.examTitle.size() <= 100 &&
+             data.subjectName is string && data.subjectName.size() >= 1 && data.subjectName.size() <= 80 &&
+             isValidDateKey(data.examDateKey) &&
+             data.maxMarks is number && data.maxMarks > 0 && data.maxMarks <= 10000 &&
+             data.marks is number && data.marks >= 0 && data.marks <= data.maxMarks &&
+             data.grade is string && data.grade.size() <= 16 &&
+             data.topicNotes is string && data.topicNotes.size() <= 300 &&
+             isValidMemorySource(data.source);
+    }
+
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
       allow list: if false;
@@ -194,6 +234,10 @@ service cloud.firestore {
                          'personalityIntensity', 'notificationIntensity', 'morningReminderHour',
                          'quietHoursStartHour', 'quietHoursEndHour', 'weeklyReportEnabled',
                          'distractionAlertsEnabled', 'reducedMotionEnabled', 'aiDailyCallLimit',
+                         'country', 'educationBoard', 'collegeName', 'academicLevel',
+                         'academicGroup', 'examYear', 'mainAcademicTarget', 'admissionGoal',
+                         'collegeScheduleSummary', 'preferredLanguage', 'accountabilityMode',
+                         'onboardingCompleted', 'novaSoundEnabled', 'xpPoints',
                          'createdAt', 'updatedAt'
                        ]) &&
                        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
@@ -213,6 +257,10 @@ service cloud.firestore {
                          'personalityIntensity', 'notificationIntensity', 'morningReminderHour',
                          'quietHoursStartHour', 'quietHoursEndHour', 'weeklyReportEnabled',
                          'distractionAlertsEnabled', 'reducedMotionEnabled', 'aiDailyCallLimit',
+                         'country', 'educationBoard', 'collegeName', 'academicLevel',
+                         'academicGroup', 'examYear', 'mainAcademicTarget', 'admissionGoal',
+                         'collegeScheduleSummary', 'preferredLanguage', 'accountabilityMode',
+                         'onboardingCompleted', 'novaSoundEnabled', 'xpPoints',
                          'updatedAt'
                        ]);
 
@@ -475,6 +523,75 @@ service cloud.firestore {
                          ]);
 
         allow delete: if isOwner(userId) && isValidDateKey(dateKey);
+      }
+
+      match /memories/{memoryId} {
+        allow get: if isOwner(userId) && isValidId(memoryId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(memoryId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'userId', 'category', 'title', 'content', 'source',
+                           'confirmedByUser', 'active', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'category', 'title', 'content', 'source',
+                           'confirmedByUser', 'active', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidPersonalMemory(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(memoryId) &&
+                         isValidPersonalMemory(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().source == existing().source &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'category', 'title', 'content', 'confirmedByUser', 'active', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(memoryId);
+      }
+
+      match /academicRecords/{recordId} {
+        allow get: if isOwner(userId) && isValidId(recordId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(recordId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'userId', 'examTitle', 'subjectName', 'examDateKey',
+                           'marks', 'maxMarks', 'grade', 'topicNotes', 'source',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'examTitle', 'subjectName', 'examDateKey',
+                           'marks', 'maxMarks', 'grade', 'topicNotes', 'source',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidAcademicRecord(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(recordId) &&
+                         isValidAcademicRecord(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().source == existing().source &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'examTitle', 'subjectName', 'examDateKey',
+                           'marks', 'maxMarks', 'grade', 'topicNotes', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(recordId);
       }
     }
   }

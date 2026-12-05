@@ -293,4 +293,105 @@ test("Cross-device collections: devices, activityEvents, appRules, activeSession
   await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("activityEvents").get());
   await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("appRules").get());
   await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("activeSessions").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("memories").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("academicRecords").get());
+});
+
+test("HSC 2027 onboarding profile, Know Me memories, and academicRecords rules", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 5000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set(validProfilePayload(ALICE_UID, now))
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      country: "Bangladesh",
+      educationBoard: "Dhaka",
+      collegeName: "Notre Dame College",
+      academicLevel: "HSC",
+      academicGroup: "Science",
+      examYear: 2027,
+      mainAcademicTarget: "GPA 5.0",
+      admissionGoal: "BUET CSE",
+      collegeScheduleSummary: "Sun-Thu 8am-1pm",
+      preferredLanguage: "BN",
+      accountabilityMode: "VERY_STRICT",
+      onboardingCompleted: true,
+      xpPoints: 120,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Reject invalid language or accountability mode
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      preferredLanguage: "FR",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      accountabilityMode: "CHILL",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Memories CRUD & confirmation
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("memories").doc("goal_admission").set({
+      userId: ALICE_UID,
+      category: "GOAL",
+      title: "Admission Goal",
+      content: "BUET CSE 2027",
+      source: "AI_INFERRED",
+      confirmedByUser: false,
+      active: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("memories").doc("goal_admission").update({
+      confirmedByUser: true,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("memories").doc("goal_admission").delete()
+  );
+
+  // Academic records: valid marks succeed; marks > maxMarks fails
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("academicRecords").doc("rec_1").set({
+      userId: ALICE_UID,
+      examTitle: "Physics 1st Paper CT-2",
+      subjectName: "Physics",
+      examDateKey: "2026-12-01",
+      marks: 44,
+      maxMarks: 50,
+      grade: "A+",
+      topicNotes: "Vector & Dynamics",
+      source: "USER",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("academicRecords").doc("rec_bad").set({
+      userId: ALICE_UID,
+      examTitle: "Invalid Score",
+      subjectName: "Chemistry",
+      examDateKey: "2026-12-01",
+      marks: 105,
+      maxMarks: 100,
+      grade: "A+",
+      topicNotes: "",
+      source: "USER",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
 });

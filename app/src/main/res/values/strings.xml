@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Sprout</string>
-    <string name="focus_shield_service_label">Sprout Focus Shield</string>
+    <string name="app_name">NOVA</string>
+    <string name="focus_shield_service_label">NOVA Focus Shield</string>
     <string name="focus_shield_service_description">Detects only the foreground app package name during an active study focus session so blocked distraction apps can prompt you back to your study plan. Never reads screen contents or text.</string>
 </resources>

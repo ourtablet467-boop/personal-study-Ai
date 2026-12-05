@@ -7,79 +7,82 @@ import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
-private val SproutLightColorScheme = lightColorScheme(
-    primary = SproutGreen,
-    onPrimary = SproutWhite,
-    primaryContainer = SproutMintSoft,
-    onPrimaryContainer = SproutGreenDark,
-    secondary = SproutGreenBright,
-    onSecondary = SproutWhite,
-    secondaryContainer = SproutMintMist,
-    onSecondaryContainer = SproutInk,
-    tertiary = SproutHoney,
-    onTertiary = SproutWhite,
-    tertiaryContainer = SproutHoneySoft,
-    onTertiaryContainer = SproutInk,
-    background = SproutPaper,
-    onBackground = SproutInk,
-    surface = SproutWhite,
-    onSurface = SproutInk,
-    surfaceVariant = SproutMintMist,
-    onSurfaceVariant = SproutInkMuted,
-    outline = SproutBorder,
-    outlineVariant = SproutBorder,
-    error = SproutTerracotta,
-    onError = SproutWhite,
-    errorContainer = SproutTerracottaSoft,
-    onErrorContainer = SproutTerracotta
+private val NovaLightColorScheme = lightColorScheme(
+    primary = NovaGreen,
+    onPrimary = NovaWhite,
+    primaryContainer = NovaGreenSoft,
+    onPrimaryContainer = NovaGreenDarkText,
+    secondary = NovaSky,
+    onSecondary = NovaWhite,
+    secondaryContainer = NovaSkySoft,
+    onSecondaryContainer = NovaSkyDarkText,
+    tertiary = NovaGold,
+    onTertiary = Color(0xFF423000),
+    tertiaryContainer = NovaGoldSoft,
+    onTertiaryContainer = NovaGoldDarkText,
+    background = NovaPaper,
+    onBackground = NovaInk,
+    surface = NovaWhite,
+    onSurface = NovaInk,
+    surfaceVariant = NovaMist,
+    onSurfaceVariant = NovaInkMuted,
+    outline = NovaBorderStrong,
+    outlineVariant = NovaBorder,
+    error = NovaCoral,
+    onError = NovaWhite,
+    errorContainer = NovaCoralSoft,
+    onErrorContainer = Color(0xFF9E1515)
 )
 
-private val SproutDarkColorScheme = darkColorScheme(
-    primary = SproutDarkGreen,
-    onPrimary = SproutDarkPaper,
-    primaryContainer = SproutDarkGreenContainer,
-    onPrimaryContainer = SproutDarkInk,
-    secondary = SproutGreenBright,
-    onSecondary = SproutDarkPaper,
-    secondaryContainer = SproutDarkSurfaceVariant,
-    onSecondaryContainer = SproutDarkInk,
-    tertiary = SproutHoney,
-    onTertiary = SproutDarkPaper,
-    tertiaryContainer = SproutDarkSurfaceVariant,
-    onTertiaryContainer = SproutHoneySoft,
-    background = SproutDarkPaper,
-    onBackground = SproutDarkInk,
-    surface = SproutDarkSurface,
-    onSurface = SproutDarkInk,
-    surfaceVariant = SproutDarkSurfaceVariant,
-    onSurfaceVariant = SproutDarkInkMuted,
-    outline = SproutDarkBorder,
-    outlineVariant = SproutDarkBorder,
-    error = SproutTerracotta,
-    onError = SproutWhite,
-    errorContainer = SproutDarkSurfaceVariant,
-    onErrorContainer = SproutTerracottaSoft
+private val NovaDarkColorScheme = darkColorScheme(
+    primary = NovaGreen,
+    onPrimary = Color(0xFF0E2600),
+    primaryContainer = Color(0xFF1D4300),
+    onPrimaryContainer = NovaGreenSoft,
+    secondary = NovaSky,
+    onSecondary = Color(0xFF002336),
+    secondaryContainer = Color(0xFF0A3A54),
+    onSecondaryContainer = NovaSkySoft,
+    tertiary = NovaGold,
+    onTertiary = Color(0xFF2E2200),
+    tertiaryContainer = Color(0xFF473400),
+    onTertiaryContainer = NovaGoldSoft,
+    background = NovaDarkPaper,
+    onBackground = NovaDarkInk,
+    surface = NovaDarkSurface,
+    onSurface = NovaDarkInk,
+    surfaceVariant = NovaDarkSurfaceVariant,
+    onSurfaceVariant = NovaDarkInkMuted,
+    outline = NovaDarkBorder,
+    outlineVariant = NovaDarkBorder,
+    error = NovaCoral,
+    onError = NovaWhite,
+    errorContainer = Color(0xFF4A1818),
+    onErrorContainer = NovaCoralSoft
 )
 
 val SproutShapes = Shapes(
     extraSmall = RoundedCornerShape(10.dp),
     small = RoundedCornerShape(14.dp),
-    medium = RoundedCornerShape(20.dp),
-    large = RoundedCornerShape(26.dp),
-    extraLarge = RoundedCornerShape(32.dp)
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(22.dp),
+    extraLarge = RoundedCornerShape(28.dp)
 )
 
 @Composable
 fun SproutTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
+    isBangla: Boolean = false,
     content: @Composable () -> Unit
 ) {
-    val colorScheme = if (darkTheme) SproutDarkColorScheme else SproutLightColorScheme
+    val colorScheme = if (darkTheme) NovaDarkColorScheme else NovaLightColorScheme
+    val typography = buildNovaTypography(isBangla = isBangla)
     MaterialTheme(
         colorScheme = colorScheme,
-        typography = SproutTypography,
+        typography = typography,
         shapes = SproutShapes,
         content = content
     )

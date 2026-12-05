@@ -32,21 +32,16 @@ import com.example.ui.theme.SubjectPalette
 fun SproutCard(
     modifier: Modifier = Modifier,
     containerColor: Color = MaterialTheme.colorScheme.surface,
-    contentPadding: Dp = 22.dp,
+    contentPadding: Dp = 18.dp,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Surface(
+    DuoCard(
         modifier = modifier,
-        shape = MaterialTheme.shapes.large,
-        color = containerColor,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-    ) {
-        Column(
-            modifier = Modifier.padding(contentPadding),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            content = content
-        )
-    }
+        containerColor = containerColor,
+        contentPadding = contentPadding,
+        bottomLipDp = 3.dp,
+        content = content
+    )
 }
 
 fun subjectColorAt(index: Long): Color {

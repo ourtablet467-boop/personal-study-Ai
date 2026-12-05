@@ -62,6 +62,9 @@ import com.example.core.TrendDirection
 import com.example.model.ActivityEventSource
 import com.example.model.FocusOutcome
 import com.example.model.StudySubject
+import com.example.ui.components.NovaAnimState
+import com.example.ui.components.NovaCharacter
+import com.example.ui.components.NovaReactionState
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SproutCard
 import com.example.ui.components.SubjectColorDot
@@ -78,7 +81,9 @@ fun ProgressScreen(
     data: StudyDashboardData,
     platformStatus: PlatformStatusSnapshot,
     onLogManualSession: (String, String, String, Int, Int, FocusOutcome, String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    novaReactionState: NovaReactionState = NovaReactionState(activeState = NovaAnimState.IDLE),
+    onNovaTapped: () -> Unit = {}
 ) {
     var showLogDialog by remember { mutableStateOf(false) }
     var timelineFilter by remember { mutableStateOf("ALL") }
@@ -231,7 +236,13 @@ fun ProgressScreen(
                 }
             }
 
-            DisciplineTrendCard(trend = data.analytics.trendReport)
+            DisciplineTrendCard(
+                trend = data.analytics.trendReport,
+                companionName = data.profile.companionName,
+                reducedMotion = data.profile.reducedMotionEnabled,
+                novaReactionState = novaReactionState,
+                onNovaTapped = onNovaTapped
+            )
 
             ThirtyDayPerformanceCard(
                 points = data.analytics.thirtyDayPoints,
@@ -291,7 +302,13 @@ fun ProgressScreen(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DisciplineTrendCard(trend: DisciplineTrendReport) {
+private fun DisciplineTrendCard(
+    trend: DisciplineTrendReport,
+    companionName: String,
+    reducedMotion: Boolean,
+    novaReactionState: NovaReactionState,
+    onNovaTapped: () -> Unit
+) {
     val badgeColor = when (trend.trendDirection) {
         TrendDirection.IMPROVING -> MaterialTheme.colorScheme.primaryContainer
         TrendDirection.STEADY -> MaterialTheme.colorScheme.secondaryContainer
@@ -305,17 +322,60 @@ private fun DisciplineTrendCard(trend: DisciplineTrendReport) {
         TrendDirection.NO_DATA -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
+    val trendNovaState = if (novaReactionState.isTransient) {
+        novaReactionState.activeState
+    } else {
+        when (trend.trendDirection) {
+            TrendDirection.IMPROVING -> NovaAnimState.CELEBRATING
+            TrendDirection.STEADY -> NovaAnimState.MOTIVATING
+            TrendDirection.SLIPPING -> if (trend.consecutiveMissedTargetDays >= 2) NovaAnimState.DISAPPOINTED else NovaAnimState.MOTIVATING
+            TrendDirection.NO_DATA -> NovaAnimState.GREETING
+        }
+    }
+    val trendNovaNote = if (novaReactionState.isTransient && novaReactionState.caption.isNotBlank()) {
+        novaReactionState.caption
+    } else {
+        when (trend.trendDirection) {
+            TrendDirection.IMPROVING -> "$companionName: 7-day discipline is rising. Keep stacking consistent blocks."
+            TrendDirection.STEADY -> "$companionName: Steady rhythm this week — one extra sprint pushes you higher."
+            TrendDirection.SLIPPING -> "$companionName: Pace dipped vs last week. Pick one lagging subject for a 20m reset."
+            TrendDirection.NO_DATA -> "$companionName: Log your first focus sprint to start tracking real progress."
+        }
+    }
+
     SproutCard {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            SectionHeader(
-                title = "Discipline & Consistency Trajectory",
-                subtitle = "Comparing last 7 days (${formatMinutesCompact(trend.recent7DayMinutes)}) vs prior 7 days (${formatMinutesCompact(trend.prior7DayMinutes)})",
-                modifier = Modifier.weight(1f)
-            )
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                NovaCharacter(
+                    state = trendNovaState,
+                    size = 64.dp,
+                    reducedMotion = reducedMotion,
+                    companionName = companionName,
+                    reactionKey = novaReactionState.reactionKey,
+                    onTap = onNovaTapped,
+                    modifier = Modifier.testTag("progress_nova_mascot")
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    SectionHeader(
+                        title = "Discipline & Consistency Trajectory",
+                        subtitle = "Comparing last 7 days (${formatMinutesCompact(trend.recent7DayMinutes)}) vs prior 7 days (${formatMinutesCompact(trend.prior7DayMinutes)})"
+                    )
+                    Text(
+                        text = trendNovaNote,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = badgeTextColor
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(8.dp))
             Surface(shape = MaterialTheme.shapes.small, color = badgeColor) {
                 Row(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),

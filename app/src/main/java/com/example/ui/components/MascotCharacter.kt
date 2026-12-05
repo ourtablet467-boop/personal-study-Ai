@@ -1,147 +1,135 @@
 package com.example.ui.components
 
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.model.CompanionMood
-import com.example.ui.theme.MascotBodyCream
-import com.example.ui.theme.MascotBodyOutline
-import com.example.ui.theme.MascotCheekPink
-import com.example.ui.theme.MascotFeatureInk
-import com.example.ui.theme.MascotLeafDark
-import com.example.ui.theme.MascotLeafLight
-import com.example.ui.theme.MascotSparkle
-
-@Stable
-data class NovaAnimationState(
-    val bobOffset: Float,
-    val leafSway: Float,
-    val floatPhase: Float,
-    val isBlinking: Boolean
-)
-
-@Composable
-fun rememberNovaAnimationState(
-    mood: CompanionMood,
-    reducedMotion: Boolean
-): NovaAnimationState {
-    if (reducedMotion) {
-        return NovaAnimationState(
-            bobOffset = 0f,
-            leafSway = 0f,
-            floatPhase = 0.5f,
-            isBlinking = false
-        )
-    }
-
-    val transition = rememberInfiniteTransition(label = "nova_motion")
-
-    val bobOffset by transition.animateFloat(
-        initialValue = -0.022f,
-        targetValue = when (mood) {
-            CompanionMood.CELEBRATING -> 0.055f
-            CompanionMood.MOTIVATING -> 0.042f
-            CompanionMood.HAPPY -> 0.032f
-            CompanionMood.FOCUSED -> 0.014f
-            CompanionMood.SLEEPING -> 0.01f
-            else -> 0.022f
-        },
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = when (mood) {
-                    CompanionMood.CELEBRATING -> 620
-                    CompanionMood.MOTIVATING -> 760
-                    CompanionMood.SLEEPING -> 2400
-                    CompanionMood.FOCUSED -> 2000
-                    else -> 1500
-                },
-                easing = FastOutSlowInEasing
-            ),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "nova_bob"
-    )
-
-    val leafSway by transition.animateFloat(
-        initialValue = -4.5f,
-        targetValue = 4.5f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = when (mood) {
-                    CompanionMood.CELEBRATING, CompanionMood.MOTIVATING -> 700
-                    CompanionMood.WORRIED -> 480
-                    else -> 1850
-                },
-                easing = FastOutSlowInEasing
-            ),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "nova_leaf_sway"
-    )
-
-    val floatPhase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2100, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "nova_phase"
-    )
-
-    val blinkCycle by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3900, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "nova_blink"
-    )
-
-    val isBlinking = blinkCycle in 0.93f..0.975f &&
-        mood != CompanionMood.SLEEPING &&
-        mood != CompanionMood.HAPPY &&
-        mood != CompanionMood.CELEBRATING
-
-    return NovaAnimationState(
-        bobOffset = bobOffset,
-        leafSway = leafSway,
-        floatPhase = floatPhase,
-        isBlinking = isBlinking
-    )
-}
+import com.example.ui.theme.NovaBeakDark
+import com.example.ui.theme.NovaBeakGold
+import com.example.ui.theme.NovaBlushCoral
+import com.example.ui.theme.NovaBodyCobalt
+import com.example.ui.theme.NovaBodyHighlight
+import com.example.ui.theme.NovaBodyMidnight
+import com.example.ui.theme.NovaBodyRoyal
+import com.example.ui.theme.NovaCoral
+import com.example.ui.theme.NovaCrestGold
+import com.example.ui.theme.NovaCrestGoldBright
+import com.example.ui.theme.NovaEmeraldCore
+import com.example.ui.theme.NovaEmeraldGlow
+import com.example.ui.theme.NovaEyeIrisAmber
+import com.example.ui.theme.NovaEyePupil
+import com.example.ui.theme.NovaGold
+import com.example.ui.theme.NovaGreen
+import com.example.ui.theme.NovaOutlineInk
+import com.example.ui.theme.NovaPurple
+import com.example.ui.theme.NovaSky
+import com.example.ui.theme.NovaTearBlue
+import com.example.ui.theme.NovaVisorTint
+import com.example.ui.theme.NovaVisorWhite
+import kotlin.math.PI
+import kotlin.math.sin
 
 /**
- * NOVA — original Sprout AI study companion rendered in Compose Canvas
- * with 9 expressive animated states and reduced-motion accessibility support.
+ * Primary NOVA character composable — 100% original Celestial Cyber-Owl Scholar design.
+ * Replaces the legacy Sprout cream-pear plant mascot completely with sharp silhouettes,
+ * feather ear-tufts, luminous crescent crown jewel, articulated cobalt-emerald wings,
+ * expressive iris/eyelid/brow/beak rig, crying tears, dance sparkles, and tablet prop.
  */
+@Composable
+fun NovaCharacter(
+    state: NovaAnimState,
+    modifier: Modifier = Modifier,
+    size: Dp = 112.dp,
+    reducedMotion: Boolean = false,
+    companionName: String = "NOVA",
+    reactionKey: Long = 0L,
+    onTap: (() -> Unit)? = null,
+    contentDesc: String = "$companionName study companion in ${state.displayLabel.lowercase()} state"
+) {
+    val pose = rememberNovaCharacterPose(
+        state = state,
+        reducedMotion = reducedMotion,
+        reactionKey = reactionKey
+    )
+
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed && onTap != null) 0.92f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "nova_press_scale"
+    )
+
+    val interactiveMod = if (onTap != null) {
+        Modifier
+            .minimumInteractiveComponentSize()
+            .clip(CircleShape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = androidx.compose.material3.ripple(bounded = false),
+                role = Role.Button,
+                onClickLabel = "Interact with $companionName",
+                onClick = onTap
+            )
+    } else {
+        Modifier
+    }
+
+    Box(
+        modifier = modifier
+            .then(interactiveMod)
+            .size(size)
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
+            .semantics { contentDescription = contentDesc },
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawNovaCyberOwl(pose = pose)
+        }
+    }
+}
+
 @Composable
 fun SproutMascot(
     mood: CompanionMood,
@@ -149,446 +137,768 @@ fun SproutMascot(
     size: Dp = 112.dp,
     reducedMotion: Boolean = false,
     companionName: String = "NOVA",
+    reactionKey: Long = 0L,
+    onTap: (() -> Unit)? = null,
     contentDesc: String = "$companionName study companion feeling ${mood.name.lowercase()}"
 ) {
-    val anim = rememberNovaAnimationState(mood = mood, reducedMotion = reducedMotion)
+    NovaCharacter(
+        state = mood.toNovaAnimState(),
+        modifier = modifier,
+        size = size,
+        reducedMotion = reducedMotion,
+        companionName = companionName,
+        reactionKey = reactionKey,
+        onTap = onTap,
+        contentDesc = contentDesc
+    )
+}
 
-    Box(
-        modifier = modifier
-            .size(size)
-            .semantics { contentDescription = contentDesc },
-        contentAlignment = Alignment.Center
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = this.size.width
-            val h = this.size.height
-            val cx = w * 0.5f
-            val bodyCenterY = h * (0.61f - anim.bobOffset)
+private fun DrawScope.drawNovaCyberOwl(pose: NovaPose) {
+    val w = size.width
+    val h = size.height
+    val cx = w * (0.5f + pose.bodyOffsetX)
+    val bodyCenterY = h * (0.56f + pose.bodyOffsetY)
+    val shadowScale = (1f + pose.bodyOffsetY * 2.1f).coerceIn(0.65f, 1.16f)
 
-            // Mood aura for FOCUSED / MOTIVATING / CELEBRATING
-            when (mood) {
-                CompanionMood.FOCUSED -> {
-                    drawCircle(
-                        color = MascotLeafLight.copy(alpha = 0.14f),
-                        radius = w * 0.42f,
-                        center = Offset(cx, bodyCenterY)
-                    )
-                }
-                CompanionMood.MOTIVATING -> {
-                    val pulse = 0.39f + anim.floatPhase * 0.05f
-                    drawCircle(
-                        color = MascotSparkle.copy(alpha = 0.16f),
-                        radius = w * pulse,
-                        center = Offset(cx, bodyCenterY)
-                    )
-                }
-                CompanionMood.CELEBRATING -> {
-                    drawCircle(
-                        color = MascotSparkle.copy(alpha = 0.14f),
-                        radius = w * 0.43f,
-                        center = Offset(cx, bodyCenterY)
-                    )
-                }
-                else -> Unit
-            }
+    // 1. Dynamic Emotion Aura
+    if (pose.auraAlpha > 0.01f) {
+        val auraColor = when (pose.state) {
+            NovaAnimState.VICTORY, NovaAnimState.CELEBRATING -> NovaGold
+            NovaAnimState.MOTIVATING, NovaAnimState.PROUD -> NovaEmeraldCore
+            NovaAnimState.DANCING -> NovaPurple
+            NovaAnimState.FRUSTRATED, NovaAnimState.ACADEMIC_SETBACK -> NovaCoral
+            NovaAnimState.CRYING -> NovaTearBlue
+            NovaAnimState.SARCASTIC, NovaAnimState.SIDE_EYE -> NovaBeakGold
+            else -> NovaSky
+        }
+        val pulseR = w * (0.43f + sin(pose.particlePhase * 2f * PI.toFloat()) * 0.03f)
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(auraColor.copy(alpha = pose.auraAlpha), auraColor.copy(alpha = 0f)),
+                center = Offset(cx, bodyCenterY),
+                radius = pulseR
+            ),
+            radius = pulseR,
+            center = Offset(cx, bodyCenterY)
+        )
+    }
 
-            // Soft ground shadow
-            drawOval(
-                color = Color(0x182E7D5B),
-                topLeft = Offset(w * 0.24f, h * 0.88f),
-                size = Size(w * 0.52f, h * 0.065f)
+    // 2. Ground Shadow Ellipse
+    val shadowW = w * 0.48f * shadowScale
+    val shadowH = h * 0.068f * shadowScale
+    drawOval(
+        brush = Brush.radialGradient(
+            colors = listOf(Color(0x38121C36), Color(0x00121C36)),
+            center = Offset(cx, h * 0.90f),
+            radius = shadowW * 0.6f
+        ),
+        topLeft = Offset(cx - shadowW * 0.5f, h * 0.90f - shadowH * 0.5f),
+        size = Size(shadowW, shadowH)
+    )
+
+    // 3. Coordinated Owl Body + Squash/Stretch + Lean
+    rotate(degrees = pose.leanAngleDeg, pivot = Offset(cx, h * 0.85f)) {
+        scale(
+            scaleX = pose.squashX,
+            scaleY = pose.squashY,
+            pivot = Offset(cx, bodyCenterY + h * 0.24f)
+        ) {
+            val bodyW = w * 0.54f
+            val bodyH = h * 0.52f
+            val topY = bodyCenterY - bodyH * 0.50f
+            val bottomY = bodyCenterY + bodyH * 0.48f
+
+            // Articulated Feather Wings (left & right)
+            drawNovaWing(
+                shoulder = Offset(cx - bodyW * 0.45f, bodyCenterY - bodyH * 0.04f - pose.leftWingLift * h * 0.05f),
+                angleDeg = pose.leftWingAngleDeg,
+                wingLength = w * 0.21f,
+                wingWidth = w * 0.115f,
+                isLeft = true
+            )
+            drawNovaWing(
+                shoulder = Offset(cx + bodyW * 0.45f, bodyCenterY - bodyH * 0.04f - pose.rightWingLift * h * 0.05f),
+                angleDeg = pose.rightWingAngleDeg,
+                wingLength = w * 0.21f,
+                wingWidth = w * 0.115f,
+                isLeft = false
             )
 
-            // Twin sprouting crest leaves
-            val stemBase = Offset(cx, bodyCenterY - h * 0.22f)
-            val droopAngle = when (mood) {
-                CompanionMood.DISAPPOINTED -> 20f
-                CompanionMood.WORRIED -> 13f
-                CompanionMood.SLEEPING -> 10f
-                CompanionMood.THINKING -> -8f
-                CompanionMood.MOTIVATING -> -10f
-                else -> 0f
-            }
+            // Twin Golden Talons perched at bottom
+            drawNovaTalons(cx = cx, footY = bottomY - h * 0.015f, w = w)
 
-            rotate(degrees = -26f + anim.leafSway - droopAngle, pivot = stemBase) {
-                val leftLeaf = Path().apply {
-                    moveTo(stemBase.x, stemBase.y)
-                    cubicTo(
-                        stemBase.x - w * 0.19f, stemBase.y - h * 0.03f,
-                        stemBase.x - w * 0.20f, stemBase.y - h * 0.22f,
-                        stemBase.x - w * 0.02f, stemBase.y - h * 0.23f
-                    )
-                    cubicTo(
-                        stemBase.x + w * 0.04f, stemBase.y - h * 0.14f,
-                        stemBase.x + w * 0.02f, stemBase.y - h * 0.04f,
-                        stemBase.x, stemBase.y
-                    )
-                    close()
-                }
-                drawPath(leftLeaf, color = MascotLeafLight)
-            }
-
-            rotate(degrees = 26f + anim.leafSway + droopAngle, pivot = stemBase) {
-                val rightLeaf = Path().apply {
-                    moveTo(stemBase.x, stemBase.y)
-                    cubicTo(
-                        stemBase.x + w * 0.19f, stemBase.y - h * 0.03f,
-                        stemBase.x + w * 0.20f, stemBase.y - h * 0.22f,
-                        stemBase.x + w * 0.02f, stemBase.y - h * 0.23f
-                    )
-                    cubicTo(
-                        stemBase.x - w * 0.04f, stemBase.y - h * 0.14f,
-                        stemBase.x - w * 0.02f, stemBase.y - h * 0.04f,
-                        stemBase.x, stemBase.y
-                    )
-                    close()
-                }
-                drawPath(rightLeaf, color = MascotLeafDark)
-            }
-
-            // Rounded NOVA study-creature silhouette
-            val bodyWidth = w * 0.58f
-            val bodyHeight = h * 0.51f
-            val topY = bodyCenterY - bodyHeight * 0.48f
-            val bottomY = bodyCenterY + bodyHeight * 0.52f
-
-            val bodyPath = Path().apply {
-                moveTo(cx, topY)
+            // Geometric-Organic Cobalt/Emerald Owl Torso Silhouette
+            val torsoPath = Path().apply {
+                moveTo(cx, topY + bodyH * 0.03f)
                 cubicTo(
-                    cx + bodyWidth * 0.28f, topY + bodyHeight * 0.05f,
-                    cx + bodyWidth * 0.53f, bodyCenterY - bodyHeight * 0.05f,
-                    cx + bodyWidth * 0.50f, bodyCenterY + bodyHeight * 0.20f
+                    cx + bodyW * 0.34f, topY + bodyH * 0.02f,
+                    cx + bodyW * 0.52f, bodyCenterY - bodyH * 0.16f,
+                    cx + bodyW * 0.46f, bodyCenterY + bodyH * 0.24f
                 )
                 cubicTo(
-                    cx + bodyWidth * 0.47f, bottomY,
-                    cx + bodyWidth * 0.22f, bottomY,
+                    cx + bodyW * 0.40f, bottomY,
+                    cx + bodyW * 0.18f, bottomY,
                     cx, bottomY
                 )
                 cubicTo(
-                    cx - bodyWidth * 0.22f, bottomY,
-                    cx - bodyWidth * 0.47f, bottomY,
-                    cx - bodyWidth * 0.50f, bodyCenterY + bodyHeight * 0.20f
+                    cx - bodyW * 0.18f, bottomY,
+                    cx - bodyW * 0.40f, bottomY,
+                    cx - bodyW * 0.46f, bodyCenterY + bodyH * 0.24f
                 )
                 cubicTo(
-                    cx - bodyWidth * 0.53f, bodyCenterY - bodyHeight * 0.05f,
-                    cx - bodyWidth * 0.28f, topY + bodyHeight * 0.05f,
-                    cx, topY
+                    cx - bodyW * 0.52f, bodyCenterY - bodyH * 0.16f,
+                    cx - bodyW * 0.34f, topY + bodyH * 0.02f,
+                    cx, topY + bodyH * 0.03f
                 )
                 close()
             }
-
-            drawPath(path = bodyPath, color = MascotBodyCream)
             drawPath(
-                path = bodyPath,
-                color = MascotBodyOutline,
-                style = Stroke(width = w * 0.020f)
+                path = torsoPath,
+                brush = Brush.linearGradient(
+                    colors = listOf(NovaBodyCobalt, NovaBodyRoyal, NovaBodyMidnight),
+                    start = Offset(cx - bodyW * 0.25f, topY),
+                    end = Offset(cx + bodyW * 0.30f, bottomY)
+                )
+            )
+            drawPath(
+                path = torsoPath,
+                color = NovaOutlineInk,
+                style = Stroke(width = w * 0.018f, join = StrokeJoin.Round)
             )
 
-            // Signature soft leaf-green chest collar / scarf accent
-            val collarPath = Path().apply {
-                moveTo(cx - bodyWidth * 0.30f, bodyCenterY + bodyHeight * 0.27f)
-                quadraticTo(
-                    cx,
-                    bodyCenterY + bodyHeight * 0.38f,
-                    cx + bodyWidth * 0.30f,
-                    bodyCenterY + bodyHeight * 0.27f
+            // Glowing Emerald V-Chest Emblem (identifiable signature chest armor)
+            val chestV = Path().apply {
+                moveTo(cx - bodyW * 0.22f, bodyCenterY + bodyH * 0.14f)
+                lineTo(cx, bodyCenterY + bodyH * 0.37f)
+                lineTo(cx + bodyW * 0.22f, bodyCenterY + bodyH * 0.14f)
+                lineTo(cx + bodyW * 0.12f, bodyCenterY + bodyH * 0.10f)
+                lineTo(cx, bodyCenterY + bodyH * 0.24f)
+                lineTo(cx - bodyW * 0.12f, bodyCenterY + bodyH * 0.10f)
+                close()
+            }
+            drawPath(
+                path = chestV,
+                brush = Brush.linearGradient(
+                    colors = listOf(NovaEmeraldGlow, NovaEmeraldCore),
+                    start = Offset(cx, bodyCenterY + bodyH * 0.10f),
+                    end = Offset(cx, bodyCenterY + bodyH * 0.37f)
+                )
+            )
+
+            // Tilted Head Assembly: Ear Tufts + Crescent Crown Jewel + White Owl Mask + Eyes + Beak
+            rotate(degrees = pose.headTiltDeg, pivot = Offset(cx, bodyCenterY - bodyH * 0.08f)) {
+                val headCy = bodyCenterY - bodyH * 0.14f
+
+                // Sharp Feather Ear-Tufts (Expressive owl ears)
+                drawOwlEarTuft(
+                    base = Offset(cx - bodyW * 0.26f, topY + bodyH * 0.12f),
+                    angleDeg = pose.leftTuftDeg,
+                    length = h * 0.17f,
+                    width = w * 0.10f,
+                    flip = -1f
+                )
+                drawOwlEarTuft(
+                    base = Offset(cx + bodyW * 0.26f, topY + bodyH * 0.12f),
+                    angleDeg = pose.rightTuftDeg,
+                    length = h * 0.17f,
+                    width = w * 0.10f,
+                    flip = 1f
+                )
+
+                // Signature Crescent Gold Crown Crest
+                drawCrescentCrown(
+                    center = Offset(cx, topY - h * 0.045f),
+                    radius = w * 0.095f,
+                    glow = pose.crownGlow,
+                    strokeW = w * 0.015f
+                )
+
+                // Twin-lobed crisp white Owl Facial Visor Mask
+                val maskW = bodyW * 0.86f
+                val maskH = bodyH * 0.56f
+                val maskTop = headCy - maskH * 0.44f
+                val maskBottom = headCy + maskH * 0.50f
+                val visorPath = Path().apply {
+                    moveTo(cx, headCy - maskH * 0.24f)
+                    // Right upper arch
+                    cubicTo(
+                        cx + maskW * 0.18f, maskTop - maskH * 0.12f,
+                        cx + maskW * 0.52f, maskTop,
+                        cx + maskW * 0.48f, headCy + maskH * 0.12f
+                    )
+                    cubicTo(
+                        cx + maskW * 0.44f, maskBottom,
+                        cx + maskW * 0.14f, maskBottom,
+                        cx, maskBottom - maskH * 0.04f
+                    )
+                    // Left lower chin to upper arch
+                    cubicTo(
+                        cx - maskW * 0.14f, maskBottom,
+                        cx - maskW * 0.44f, maskBottom,
+                        cx - maskW * 0.48f, headCy + maskH * 0.12f
+                    )
+                    cubicTo(
+                        cx - maskW * 0.52f, maskTop,
+                        cx - maskW * 0.18f, maskTop - maskH * 0.12f,
+                        cx, headCy - maskH * 0.24f
+                    )
+                    close()
+                }
+                drawPath(
+                    path = visorPath,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(NovaVisorWhite, NovaVisorTint),
+                        startY = maskTop,
+                        endY = maskBottom
+                    )
+                )
+                drawPath(
+                    path = visorPath,
+                    color = NovaOutlineInk,
+                    style = Stroke(width = w * 0.014f, join = StrokeJoin.Round)
+                )
+
+                // Expressive cheeks
+                if (pose.blushAlpha > 0.02f) {
+                    val cheekY = headCy + maskH * 0.20f
+                    val cheekW = maskW * 0.16f
+                    val cheekH = maskH * 0.11f
+                    drawOval(
+                        color = NovaBlushCoral.copy(alpha = pose.blushAlpha * 0.65f),
+                        topLeft = Offset(cx - maskW * 0.35f, cheekY),
+                        size = Size(cheekW, cheekH)
+                    )
+                    drawOval(
+                        color = NovaBlushCoral.copy(alpha = pose.blushAlpha * 0.65f),
+                        topLeft = Offset(cx + maskW * 0.35f - cheekW, cheekY),
+                        size = Size(cheekW, cheekH)
+                    )
+                }
+
+                // Eyes, Brows, Tear Overlay, and Beak/Mouth Rig
+                drawOwlFacialRig(
+                    pose = pose,
+                    cx = cx,
+                    headCy = headCy,
+                    maskW = maskW,
+                    maskH = maskH,
+                    canvasW = w
                 )
             }
-            drawPath(
-                path = collarPath,
-                color = MascotLeafDark.copy(alpha = 0.28f),
-                style = Stroke(width = w * 0.022f, cap = StrokeCap.Round)
-            )
 
-            // Rosy cheeks
-            val cheekY = bodyCenterY + h * 0.075f
-            val cheekAlpha = when (mood) {
-                CompanionMood.DISAPPOINTED, CompanionMood.WORRIED -> 0.30f
-                CompanionMood.MOTIVATING, CompanionMood.CELEBRATING -> 0.85f
-                else -> 0.72f
+            // Open glowing Study Book / Tablet prop during STUDYING & WEEKLY_REVIEW
+            if (pose.bookPropAlpha > 0.02f) {
+                drawStudyTabletProp(
+                    cx = cx,
+                    topY = bodyCenterY + bodyH * 0.22f,
+                    w = w,
+                    h = h,
+                    alpha = pose.bookPropAlpha,
+                    phase = pose.particlePhase
+                )
             }
-            drawOval(
-                color = MascotCheekPink.copy(alpha = cheekAlpha),
-                topLeft = Offset(cx - w * 0.195f, cheekY - h * 0.024f),
-                size = Size(w * 0.082f, h * 0.048f)
-            )
-            drawOval(
-                color = MascotCheekPink.copy(alpha = cheekAlpha),
-                topLeft = Offset(cx + w * 0.113f, cheekY - h * 0.024f),
-                size = Size(w * 0.082f, h * 0.048f)
-            )
+        }
+    }
 
-            drawNovaExpression(
-                mood = mood,
-                cx = cx,
-                cy = bodyCenterY + h * 0.015f,
-                w = w,
-                h = h,
-                floatPhase = anim.floatPhase,
-                isBlinking = anim.isBlinking
+    // 4. Expressive State Particles (tears, musical notes, confetti, steam, sparkles, Zzz)
+    drawNovaParticles(pose = pose, cx = cx, bodyCenterY = bodyCenterY, w = w, h = h)
+}
+
+private fun DrawScope.drawOwlEarTuft(
+    base: Offset,
+    angleDeg: Float,
+    length: Float,
+    width: Float,
+    flip: Float
+) {
+    rotate(degrees = angleDeg, pivot = base) {
+        val path = Path().apply {
+            moveTo(base.x, base.y)
+            lineTo(base.x + flip * width * 0.95f, base.y - length * 0.95f)
+            lineTo(base.x - flip * width * 0.18f, base.y - length * 0.40f)
+            close()
+        }
+        drawPath(
+            path = path,
+            brush = Brush.linearGradient(
+                colors = listOf(NovaBodyHighlight, NovaBodyCobalt),
+                start = Offset(base.x + flip * width * 0.9f, base.y - length),
+                end = base
+            )
+        )
+        // Gold inner tip accent
+        val goldTip = Path().apply {
+            moveTo(base.x + flip * width * 0.45f, base.y - length * 0.55f)
+            lineTo(base.x + flip * width * 0.90f, base.y - length * 0.92f)
+            lineTo(base.x + flip * width * 0.12f, base.y - length * 0.48f)
+            close()
+        }
+        drawPath(goldTip, color = NovaCrestGold)
+        drawPath(
+            path = path,
+            color = NovaOutlineInk,
+            style = Stroke(width = width * 0.12f, join = StrokeJoin.Round)
+        )
+    }
+}
+
+private fun DrawScope.drawCrescentCrown(
+    center: Offset,
+    radius: Float,
+    glow: Float,
+    strokeW: Float
+) {
+    val crownPath = Path().apply {
+        moveTo(center.x - radius, center.y - radius * 0.55f)
+        quadraticTo(center.x - radius * 0.55f, center.y + radius * 0.25f, center.x, center.y - radius * 0.72f)
+        quadraticTo(center.x + radius * 0.55f, center.y + radius * 0.25f, center.x + radius, center.y - radius * 0.55f)
+        quadraticTo(center.x + radius * 0.65f, center.y + radius * 0.72f, center.x, center.y + radius * 0.52f)
+        quadraticTo(center.x - radius * 0.65f, center.y + radius * 0.72f, center.x - radius, center.y - radius * 0.55f)
+        close()
+    }
+    drawPath(
+        path = crownPath,
+        brush = Brush.linearGradient(
+            colors = listOf(NovaCrestGoldBright, NovaCrestGold),
+            start = Offset(center.x, center.y - radius),
+            end = Offset(center.x, center.y + radius)
+        )
+    )
+    drawPath(
+        path = crownPath,
+        color = NovaOutlineInk,
+        style = Stroke(width = strokeW, join = StrokeJoin.Round)
+    )
+    // Center emerald crown jewel
+    val gemR = radius * 0.28f * (0.85f + glow * 0.25f)
+    val gem = Path().apply {
+        moveTo(center.x, center.y - gemR)
+        lineTo(center.x + gemR * 0.75f, center.y)
+        lineTo(center.x, center.y + gemR)
+        lineTo(center.x - gemR * 0.75f, center.y)
+        close()
+    }
+    drawPath(gem, color = if (glow > 0.7f) NovaEmeraldGlow else NovaEmeraldCore)
+}
+
+private fun DrawScope.drawNovaWing(
+    shoulder: Offset,
+    angleDeg: Float,
+    wingLength: Float,
+    wingWidth: Float,
+    isLeft: Boolean
+) {
+    rotate(degrees = angleDeg, pivot = shoulder) {
+        val dir = if (isLeft) -1f else 1f
+        val wingPath = Path().apply {
+            moveTo(shoulder.x, shoulder.y - wingWidth * 0.35f)
+            cubicTo(
+                shoulder.x + dir * wingWidth * 1.15f, shoulder.y + wingLength * 0.15f,
+                shoulder.x + dir * wingWidth * 0.95f, shoulder.y + wingLength * 0.85f,
+                shoulder.x + dir * wingWidth * 0.20f, shoulder.y + wingLength
+            )
+            cubicTo(
+                shoulder.x - dir * wingWidth * 0.15f, shoulder.y + wingLength * 0.60f,
+                shoulder.x - dir * wingWidth * 0.10f, shoulder.y + wingLength * 0.20f,
+                shoulder.x, shoulder.y - wingWidth * 0.35f
+            )
+            close()
+        }
+        drawPath(
+            path = wingPath,
+            brush = Brush.linearGradient(
+                colors = listOf(NovaBodyCobalt, NovaBodyMidnight),
+                start = shoulder,
+                end = Offset(shoulder.x, shoulder.y + wingLength)
+            )
+        )
+        // Emerald cyber-feather tip stripe
+        drawLine(
+            color = NovaEmeraldCore,
+            start = Offset(shoulder.x + dir * wingWidth * 0.55f, shoulder.y + wingLength * 0.42f),
+            end = Offset(shoulder.x + dir * wingWidth * 0.32f, shoulder.y + wingLength * 0.84f),
+            strokeWidth = wingWidth * 0.20f,
+            cap = StrokeCap.Round
+        )
+        drawPath(
+            path = wingPath,
+            color = NovaOutlineInk,
+            style = Stroke(width = wingWidth * 0.14f, join = StrokeJoin.Round)
+        )
+    }
+}
+
+private fun DrawScope.drawNovaTalons(cx: Float, footY: Float, w: Float) {
+    val dx = w * 0.11f
+    val toeSpread = w * 0.024f
+    listOf(-dx, dx).forEach { offsetX ->
+        val base = Offset(cx + offsetX, footY)
+        listOf(-toeSpread, 0f, toeSpread).forEach { toeDx ->
+            drawLine(
+                color = NovaBeakGold,
+                start = base,
+                end = Offset(base.x + toeDx, base.y + w * 0.042f),
+                strokeWidth = w * 0.022f,
+                cap = StrokeCap.Round
             )
         }
     }
 }
 
-private fun DrawScope.drawNovaExpression(
-    mood: CompanionMood,
+private fun DrawScope.drawOwlFacialRig(
+    pose: NovaPose,
     cx: Float,
-    cy: Float,
-    w: Float,
-    h: Float,
-    floatPhase: Float,
-    isBlinking: Boolean
+    headCy: Float,
+    maskW: Float,
+    maskH: Float,
+    canvasW: Float
 ) {
-    val strokeW = w * 0.024f
-    val eyeDx = w * 0.095f
-    val eyeY = cy - h * 0.016f
-    val mouthY = cy + h * 0.056f
+    val eyeDx = maskW * 0.24f
+    val eyeY = headCy - maskH * 0.02f
+    val eyeRadiusX = maskW * 0.145f
+    val eyeRadiusY = maskH * 0.21f
+    val strokeW = canvasW * 0.022f
 
-    if (isBlinking) {
-        listOf(-eyeDx, eyeDx).forEach { dx ->
-            drawLine(
-                color = MascotFeatureInk,
-                start = Offset(cx + dx - w * 0.028f, eyeY),
-                end = Offset(cx + dx + w * 0.028f, eyeY),
-                strokeWidth = strokeW,
-                cap = StrokeCap.Round
-            )
+    drawOwlEye(
+        center = Offset(cx - eyeDx, eyeY),
+        rx = eyeRadiusX,
+        ry = eyeRadiusY,
+        lookX = pose.eyeLookX,
+        lookY = pose.eyeLookY,
+        openFraction = pose.eyeOpenLeft,
+        archFraction = pose.eyeArchLeft,
+        strokeW = strokeW,
+        isSleeping = pose.state == NovaAnimState.SLEEPING,
+        isCrying = pose.state == NovaAnimState.CRYING
+    )
+    drawOwlEye(
+        center = Offset(cx + eyeDx, eyeY),
+        rx = eyeRadiusX,
+        ry = eyeRadiusY,
+        lookX = pose.eyeLookX,
+        lookY = pose.eyeLookY,
+        openFraction = pose.eyeOpenRight,
+        archFraction = pose.eyeArchRight,
+        strokeW = strokeW,
+        isSleeping = pose.state == NovaAnimState.SLEEPING,
+        isCrying = pose.state == NovaAnimState.CRYING
+    )
+
+    // Bold expressive Eyebrow Ridges
+    drawOwlEyebrow(
+        center = Offset(cx - eyeDx, eyeY - eyeRadiusY * 1.25f - pose.leftBrowLift * maskH * 0.12f),
+        halfWidth = eyeRadiusX * 0.96f,
+        tiltDeg = pose.leftBrowTiltDeg,
+        strokeW = strokeW * 1.05f
+    )
+    drawOwlEyebrow(
+        center = Offset(cx + eyeDx, eyeY - eyeRadiusY * 1.25f - pose.rightBrowLift * maskH * 0.12f),
+        halfWidth = eyeRadiusX * 0.96f,
+        tiltDeg = pose.rightBrowTiltDeg,
+        strokeW = strokeW * 1.05f
+    )
+
+    // Golden Owl Beak + Expressive Mouth below beak
+    val beakCenter = Offset(cx, headCy + maskH * 0.15f)
+    val beakW = maskW * 0.13f
+    val beakH = maskH * 0.16f
+    val beakPath = Path().apply {
+        moveTo(beakCenter.x - beakW * 0.55f, beakCenter.y - beakH * 0.3f)
+        lineTo(beakCenter.x + beakW * 0.55f, beakCenter.y - beakH * 0.3f)
+        lineTo(beakCenter.x, beakCenter.y + beakH * 0.72f)
+        close()
+    }
+    drawPath(
+        path = beakPath,
+        brush = Brush.verticalGradient(listOf(NovaBeakGold, NovaBeakDark), beakCenter.y - beakH, beakCenter.y + beakH)
+    )
+    drawPath(
+        path = beakPath,
+        color = NovaOutlineInk,
+        style = Stroke(width = strokeW * 0.55f, join = StrokeJoin.Round)
+    )
+
+    // Dynamic reaction mouth line / open smile / smirk just under beak tip
+    val mouthCenter = Offset(cx, beakCenter.y + beakH * 0.85f)
+    val mHalfW = maskW * 0.15f
+    val mHeight = maskH * 0.16f
+    if (pose.mouthSmirk > 0.50f) {
+        val smirkPath = Path().apply {
+            moveTo(mouthCenter.x - mHalfW * 0.65f, mouthCenter.y + mHeight * 0.1f)
+            quadraticTo(mouthCenter.x + mHalfW * 0.18f, mouthCenter.y + mHeight * 0.38f, mouthCenter.x + mHalfW * 0.85f, mouthCenter.y - mHeight * 0.32f)
         }
-        val gentleSmile = Path().apply {
-            moveTo(cx - w * 0.04f, mouthY)
-            quadraticTo(cx, mouthY + h * 0.03f, cx + w * 0.04f, mouthY)
+        drawPath(smirkPath, color = NovaOutlineInk, style = Stroke(width = strokeW * 0.85f, cap = StrokeCap.Round))
+    } else if (pose.mouthOpen >= 0.42f && pose.mouthCurve > 0.35f) {
+        val mPath = Path().apply {
+            moveTo(mouthCenter.x - mHalfW * 0.75f, mouthCenter.y - mHeight * 0.1f)
+            quadraticTo(mouthCenter.x, mouthCenter.y + mHeight * (0.75f + pose.mouthOpen * 0.5f), mouthCenter.x + mHalfW * 0.75f, mouthCenter.y - mHeight * 0.1f)
+            close()
         }
-        drawPath(gentleSmile, color = MascotFeatureInk, style = Stroke(strokeW, cap = StrokeCap.Round))
+        drawPath(mPath, color = Color(0xFF7B2430))
+        drawPath(mPath, color = NovaOutlineInk, style = Stroke(width = strokeW * 0.65f, join = StrokeJoin.Round))
+    } else if (pose.mouthOpen >= 0.35f && pose.mouthCurve < -0.35f) {
+        // Quivering open sad mouth (CRYING / SETBACK)
+        drawOval(
+            color = Color(0xFF5D2129),
+            topLeft = Offset(mouthCenter.x - mHalfW * 0.38f, mouthCenter.y - mHeight * 0.1f),
+            size = Size(mHalfW * 0.76f, mHeight * 0.65f)
+        )
+    } else {
+        val path = Path().apply {
+            moveTo(mouthCenter.x - mHalfW * 0.68f, mouthCenter.y)
+            quadraticTo(mouthCenter.x, mouthCenter.y + pose.mouthCurve * mHeight * 0.85f, mouthCenter.x + mHalfW * 0.68f, mouthCenter.y)
+        }
+        drawPath(path, color = NovaOutlineInk, style = Stroke(width = strokeW * 0.82f, cap = StrokeCap.Round))
+    }
+}
+
+private fun DrawScope.drawOwlEye(
+    center: Offset,
+    rx: Float,
+    ry: Float,
+    lookX: Float,
+    lookY: Float,
+    openFraction: Float,
+    archFraction: Float,
+    strokeW: Float,
+    isSleeping: Boolean,
+    isCrying: Boolean
+) {
+    if (isSleeping) {
+        val arc = Path().apply {
+            moveTo(center.x - rx * 0.88f, center.y)
+            quadraticTo(center.x, center.y + ry * 0.52f, center.x + rx * 0.88f, center.y)
+        }
+        drawPath(arc, color = NovaOutlineInk, style = Stroke(width = strokeW, cap = StrokeCap.Round))
+        return
+    }
+    if (archFraction > 0.6f) {
+        val arch = Path().apply {
+            moveTo(center.x - rx * 0.90f, center.y + ry * 0.16f)
+            quadraticTo(center.x, center.y - ry * 0.70f, center.x + rx * 0.90f, center.y + ry * 0.16f)
+        }
+        drawPath(arch, color = NovaOutlineInk, style = Stroke(width = strokeW * 1.05f, cap = StrokeCap.Round))
+        return
+    }
+    if (openFraction <= 0.18f) {
+        val blink = Path().apply {
+            moveTo(center.x - rx * 0.85f, center.y + ry * 0.06f)
+            quadraticTo(center.x, center.y - ry * 0.22f, center.x + rx * 0.85f, center.y + ry * 0.06f)
+        }
+        drawPath(blink, color = NovaOutlineInk, style = Stroke(width = strokeW, cap = StrokeCap.Round))
         return
     }
 
-    when (mood) {
-        CompanionMood.IDLE -> {
-            drawGlossyEyes(cx, eyeDx, eyeY, w * 0.028f)
-            val smile = Path().apply {
-                moveTo(cx - w * 0.045f, mouthY)
-                quadraticTo(cx, mouthY + h * 0.038f, cx + w * 0.045f, mouthY)
-            }
-            drawPath(smile, color = MascotFeatureInk, style = Stroke(strokeW, cap = StrokeCap.Round))
-        }
+    val effectiveRy = (ry * openFraction).coerceAtLeast(ry * 0.30f)
+    val eyeRect = Rect(center.x - rx, center.y - effectiveRy, center.x + rx, center.y + effectiveRy)
+    val eyeClip = Path().apply { addOval(eyeRect) }
 
-        CompanionMood.HAPPY -> {
-            listOf(-eyeDx, eyeDx).forEach { dx ->
-                val arch = Path().apply {
-                    moveTo(cx + dx - w * 0.032f, eyeY + h * 0.01f)
-                    quadraticTo(cx + dx, eyeY - h * 0.03f, cx + dx + w * 0.032f, eyeY + h * 0.01f)
-                }
-                drawPath(arch, color = MascotFeatureInk, style = Stroke(strokeW, cap = StrokeCap.Round))
-            }
-            val openSmile = Path().apply {
-                moveTo(cx - w * 0.052f, mouthY - h * 0.005f)
-                quadraticTo(cx, mouthY + h * 0.055f, cx + w * 0.052f, mouthY - h * 0.005f)
-                close()
-            }
-            drawPath(openSmile, color = MascotFeatureInk)
-        }
+    // Crisp white sclera + dark frame
+    drawOval(color = Color.White, topLeft = eyeRect.topLeft, size = eyeRect.size)
 
-        CompanionMood.FOCUSED -> {
-            // Crisp focus headband / visor band across forehead
-            drawRoundRect(
-                color = MascotLeafDark.copy(alpha = 0.85f),
-                topLeft = Offset(cx - w * 0.16f, eyeY - h * 0.068f),
-                size = Size(w * 0.32f, h * 0.028f),
-                cornerRadius = CornerRadius(w * 0.014f, w * 0.014f)
-            )
-            // Determined glossy eyes
-            drawGlossyEyes(cx, eyeDx, eyeY + h * 0.004f, w * 0.026f)
-            // Determined straight confident mouth
-            drawLine(
-                color = MascotFeatureInk,
-                start = Offset(cx - w * 0.036f, mouthY + h * 0.006f),
-                end = Offset(cx + w * 0.036f, mouthY + h * 0.002f),
-                strokeWidth = strokeW,
-                cap = StrokeCap.Round
-            )
-            // Tiny focus badge dot on band
-            drawCircle(
-                color = MascotSparkle,
-                radius = w * 0.014f,
-                center = Offset(cx, eyeY - h * 0.054f)
+    clipPath(eyeClip) {
+        val maxShiftX = rx * 0.38f
+        val maxShiftY = effectiveRy * 0.34f
+        val pCenter = Offset(center.x + lookX * maxShiftX, center.y + lookY * maxShiftY)
+
+        // Bright Amber Gold Iris Ring
+        drawOval(
+            color = NovaEyeIrisAmber,
+            topLeft = Offset(pCenter.x - rx * 0.72f, pCenter.y - effectiveRy * 0.78f),
+            size = Size(rx * 1.44f, effectiveRy * 1.56f)
+        )
+        // Sharp Midnight Pupil
+        drawOval(
+            color = NovaEyePupil,
+            topLeft = Offset(pCenter.x - rx * 0.50f, pCenter.y - effectiveRy * 0.54f),
+            size = Size(rx * 1.00f, effectiveRy * 1.08f)
+        )
+        // Glossy specular highlights
+        drawCircle(
+            color = Color.White,
+            radius = rx * 0.26f,
+            center = Offset(pCenter.x - rx * 0.22f, pCenter.y - effectiveRy * 0.24f)
+        )
+        drawCircle(
+            color = Color.White.copy(alpha = 0.8f),
+            radius = rx * 0.12f,
+            center = Offset(pCenter.x + rx * 0.24f, pCenter.y + effectiveRy * 0.22f)
+        )
+        if (isCrying) {
+            // Watery tear shine across lower lid
+            drawRect(
+                color = NovaTearBlue.copy(alpha = 0.55f),
+                topLeft = Offset(eyeRect.left, center.y + effectiveRy * 0.35f),
+                size = Size(eyeRect.width, effectiveRy * 0.65f)
             )
         }
+    }
+    drawOval(
+        color = NovaOutlineInk,
+        topLeft = eyeRect.topLeft,
+        size = eyeRect.size,
+        style = Stroke(width = strokeW * 0.65f)
+    )
+}
 
-        CompanionMood.THINKING -> {
-            drawCircle(
-                MascotFeatureInk,
-                radius = w * 0.024f,
-                center = Offset(cx - eyeDx + w * 0.012f, eyeY - h * 0.01f)
-            )
-            drawCircle(
-                MascotFeatureInk,
-                radius = w * 0.024f,
-                center = Offset(cx + eyeDx + w * 0.012f, eyeY - h * 0.01f)
-            )
-            drawCircle(
-                color = MascotFeatureInk,
-                radius = w * 0.018f,
-                center = Offset(cx + w * 0.012f, mouthY + h * 0.01f),
-                style = Stroke(strokeW)
-            )
-            val drift = floatPhase * h * 0.02f
-            drawCircle(MascotLeafDark.copy(alpha = 0.55f), radius = w * 0.016f, center = Offset(cx + w * 0.25f, cy - h * 0.20f - drift))
-            drawCircle(MascotLeafDark.copy(alpha = 0.7f), radius = w * 0.022f, center = Offset(cx + w * 0.31f, cy - h * 0.27f - drift))
-            drawCircle(MascotLeafDark.copy(alpha = 0.85f), radius = w * 0.028f, center = Offset(cx + w * 0.37f, cy - h * 0.35f - drift))
+private fun DrawScope.drawOwlEyebrow(
+    center: Offset,
+    halfWidth: Float,
+    tiltDeg: Float,
+    strokeW: Float
+) {
+    rotate(degrees = tiltDeg, pivot = center) {
+        val browPath = Path().apply {
+            moveTo(center.x - halfWidth, center.y + halfWidth * 0.12f)
+            quadraticTo(center.x, center.y - halfWidth * 0.24f, center.x + halfWidth, center.y + halfWidth * 0.12f)
+        }
+        drawPath(browPath, color = NovaBodyMidnight, style = Stroke(width = strokeW, cap = StrokeCap.Round))
+    }
+}
+
+private fun DrawScope.drawStudyTabletProp(
+    cx: Float,
+    topY: Float,
+    w: Float,
+    h: Float,
+    alpha: Float,
+    phase: Float
+) {
+    val bookW = w * 0.38f
+    val bookH = h * 0.14f
+    val pageLift = sin(phase * 2f * PI.toFloat()) * h * 0.005f
+
+    drawRoundRect(
+        color = NovaBodyMidnight.copy(alpha = alpha),
+        topLeft = Offset(cx - bookW * 0.54f, topY + bookH * 0.08f),
+        size = Size(bookW * 1.08f, bookH * 0.96f),
+        cornerRadius = CornerRadius(w * 0.025f, w * 0.025f)
+    )
+    drawRoundRect(
+        color = Color.White.copy(alpha = alpha),
+        topLeft = Offset(cx - bookW * 0.48f, topY + bookH * 0.14f + pageLift),
+        size = Size(bookW * 0.44f, bookH * 0.78f),
+        cornerRadius = CornerRadius(w * 0.015f, w * 0.015f)
+    )
+    drawRoundRect(
+        color = Color.White.copy(alpha = alpha),
+        topLeft = Offset(cx + bookW * 0.04f, topY + bookH * 0.14f - pageLift),
+        size = Size(bookW * 0.44f, bookH * 0.78f),
+        cornerRadius = CornerRadius(w * 0.015f, w * 0.015f)
+    )
+    drawLine(
+        color = NovaEmeraldCore.copy(alpha = alpha),
+        start = Offset(cx - bookW * 0.36f, topY + bookH * 0.42f),
+        end = Offset(cx - bookW * 0.14f, topY + bookH * 0.42f),
+        strokeWidth = w * 0.012f,
+        cap = StrokeCap.Round
+    )
+    drawLine(
+        color = NovaSky.copy(alpha = alpha),
+        start = Offset(cx + bookW * 0.14f, topY + bookH * 0.56f),
+        end = Offset(cx + bookW * 0.36f, topY + bookH * 0.56f),
+        strokeWidth = w * 0.012f,
+        cap = StrokeCap.Round
+    )
+}
+
+private fun DrawScope.drawNovaParticles(
+    pose: NovaPose,
+    cx: Float,
+    bodyCenterY: Float,
+    w: Float,
+    h: Float
+) {
+    val p = pose.particlePhase
+    val wave = sin(p * 2f * PI.toFloat())
+    when (pose.particleKind) {
+        NovaParticleKind.NONE -> Unit
+
+        NovaParticleKind.SPARKLES -> {
+            val s = 0.82f + (wave + 1f) * 0.18f
+            drawFourPointSparkle(Offset(cx - w * 0.35f, bodyCenterY - h * 0.26f + wave * h * 0.02f), w * 0.044f * s, NovaGold)
+            drawFourPointSparkle(Offset(cx + w * 0.36f, bodyCenterY - h * 0.22f - wave * h * 0.02f), w * 0.048f * s, NovaEmeraldGlow)
+            drawFourPointSparkle(Offset(cx + w * 0.25f, bodyCenterY - h * 0.40f), w * 0.030f * s, NovaSky)
         }
 
-        CompanionMood.DISAPPOINTED -> {
-            drawCircle(MascotFeatureInk, radius = w * 0.022f, center = Offset(cx - eyeDx, eyeY + h * 0.008f))
-            drawCircle(MascotFeatureInk, radius = w * 0.022f, center = Offset(cx + eyeDx, eyeY + h * 0.008f))
-            drawLine(
-                color = MascotFeatureInk,
-                start = Offset(cx - eyeDx - w * 0.03f, eyeY - h * 0.026f),
-                end = Offset(cx - eyeDx + w * 0.025f, eyeY - h * 0.012f),
-                strokeWidth = strokeW * 0.85f,
-                cap = StrokeCap.Round
-            )
-            drawLine(
-                color = MascotFeatureInk,
-                start = Offset(cx + eyeDx - w * 0.025f, eyeY - h * 0.012f),
-                end = Offset(cx + eyeDx + w * 0.03f, eyeY - h * 0.026f),
-                strokeWidth = strokeW * 0.85f,
-                cap = StrokeCap.Round
-            )
-            val frown = Path().apply {
-                moveTo(cx - w * 0.04f, mouthY + h * 0.022f)
-                quadraticTo(cx, mouthY - h * 0.01f, cx + w * 0.04f, mouthY + h * 0.022f)
-            }
-            drawPath(frown, color = MascotFeatureInk, style = Stroke(strokeW, cap = StrokeCap.Round))
+        NovaParticleKind.THOUGHT_ORBS -> {
+            val drift = (wave + 1f) * 0.5f * h * 0.028f
+            drawCircle(NovaSky.copy(alpha = 0.45f), w * 0.018f, Offset(cx + w * 0.28f, bodyCenterY - h * 0.22f - drift * 0.4f))
+            drawCircle(NovaSky.copy(alpha = 0.65f), w * 0.026f, Offset(cx + w * 0.34f, bodyCenterY - h * 0.30f - drift * 0.7f))
+            drawCircle(NovaPurple.copy(alpha = 0.85f), w * 0.034f, Offset(cx + w * 0.40f, bodyCenterY - h * 0.38f - drift))
         }
 
-        CompanionMood.WORRIED -> {
-            // Wide slightly concerned eyes
-            drawCircle(MascotFeatureInk, radius = w * 0.026f, center = Offset(cx - eyeDx, eyeY + h * 0.004f))
-            drawCircle(MascotFeatureInk, radius = w * 0.026f, center = Offset(cx + eyeDx, eyeY + h * 0.004f))
-            drawCircle(Color.White, radius = w * 0.009f, center = Offset(cx - eyeDx - w * 0.007f, eyeY - h * 0.003f))
-            drawCircle(Color.White, radius = w * 0.009f, center = Offset(cx + eyeDx - w * 0.007f, eyeY - h * 0.003f))
-            // Raised inner worried brows
-            drawLine(
-                color = MascotFeatureInk,
-                start = Offset(cx - eyeDx - w * 0.03f, eyeY - h * 0.014f),
-                end = Offset(cx - eyeDx + w * 0.025f, eyeY - h * 0.032f),
-                strokeWidth = strokeW * 0.85f,
-                cap = StrokeCap.Round
-            )
-            drawLine(
-                color = MascotFeatureInk,
-                start = Offset(cx + eyeDx - w * 0.025f, eyeY - h * 0.032f),
-                end = Offset(cx + eyeDx + w * 0.03f, eyeY - h * 0.014f),
-                strokeWidth = strokeW * 0.85f,
-                cap = StrokeCap.Round
-            )
-            // Wavy concerned mouth
-            val wavy = Path().apply {
-                moveTo(cx - w * 0.044f, mouthY + h * 0.01f)
-                quadraticTo(cx - w * 0.015f, mouthY - h * 0.012f, cx, mouthY + h * 0.01f)
-                quadraticTo(cx + w * 0.015f, mouthY + h * 0.028f, cx + w * 0.044f, mouthY + h * 0.01f)
-            }
-            drawPath(wavy, color = MascotFeatureInk, style = Stroke(strokeW * 0.9f, cap = StrokeCap.Round))
-            // Small blue-teal worry droplet
-            val dropY = cy - h * 0.14f + floatPhase * h * 0.025f
-            val drop = Path().apply {
-                moveTo(cx + w * 0.21f, dropY - h * 0.03f)
-                quadraticTo(cx + w * 0.245f, dropY + h * 0.015f, cx + w * 0.21f, dropY + h * 0.025f)
-                quadraticTo(cx + w * 0.175f, dropY + h * 0.015f, cx + w * 0.21f, dropY - h * 0.03f)
-                close()
-            }
-            drawPath(drop, color = Color(0xFF42A5F5))
+        NovaParticleKind.SLEEP_Z -> {
+            val drift = p * h * 0.05f
+            val alpha = (1f - p).coerceIn(0.25f, 0.90f)
+            drawMiniZ(Offset(cx + w * 0.24f, bodyCenterY - h * 0.22f - drift), w * 0.042f, w * 0.014f, alpha)
+            drawMiniZ(Offset(cx + w * 0.34f, bodyCenterY - h * 0.33f - drift * 1.15f), w * 0.056f, w * 0.017f, alpha * 0.9f)
         }
 
-        CompanionMood.SLEEPING -> {
-            listOf(-eyeDx, eyeDx).forEach { dx ->
-                val sleepEye = Path().apply {
-                    moveTo(cx + dx - w * 0.03f, eyeY)
-                    quadraticTo(cx + dx, eyeY + h * 0.028f, cx + dx + w * 0.03f, eyeY)
-                }
-                drawPath(sleepEye, color = MascotFeatureInk, style = Stroke(strokeW, cap = StrokeCap.Round))
-            }
-            drawOval(
-                color = MascotFeatureInk,
-                topLeft = Offset(cx - w * 0.016f, mouthY),
-                size = Size(w * 0.032f, h * 0.022f),
-                style = Stroke(strokeW * 0.8f)
-            )
-            val zDrift = floatPhase * h * 0.03f
-            drawMiniZ(Offset(cx + w * 0.25f, cy - h * 0.20f - zDrift), w * 0.045f, strokeW * 0.7f)
-            drawMiniZ(Offset(cx + w * 0.34f, cy - h * 0.30f - zDrift), w * 0.06f, strokeW * 0.8f)
+        NovaParticleKind.SIDE_GLINT -> {
+            val pulse = 0.75f + (wave + 1f) * 0.18f
+            drawFourPointSparkle(Offset(cx + w * 0.32f, bodyCenterY - h * 0.24f), w * 0.040f * pulse, NovaBeakGold)
         }
 
-        CompanionMood.CELEBRATING -> {
-            listOf(-eyeDx, eyeDx).forEach { dx ->
-                val arch = Path().apply {
-                    moveTo(cx + dx - w * 0.034f, eyeY + h * 0.01f)
-                    quadraticTo(cx + dx, eyeY - h * 0.032f, cx + dx + w * 0.034f, eyeY + h * 0.01f)
-                }
-                drawPath(arch, color = MascotFeatureInk, style = Stroke(strokeW, cap = StrokeCap.Round))
-            }
-            val beam = Path().apply {
-                moveTo(cx - w * 0.06f, mouthY - h * 0.008f)
-                quadraticTo(cx, mouthY + h * 0.065f, cx + w * 0.06f, mouthY - h * 0.008f)
-                close()
-            }
-            drawPath(beam, color = MascotFeatureInk)
-
-            val pulse = 0.75f + floatPhase * 0.35f
-            drawSparkle(Offset(cx - w * 0.34f, cy - h * 0.25f), w * 0.042f * pulse, MascotSparkle)
-            drawSparkle(Offset(cx + w * 0.35f, cy - h * 0.22f), w * 0.048f * pulse, MascotSparkle)
-            drawSparkle(Offset(cx + w * 0.26f, cy - h * 0.39f), w * 0.03f * pulse, MascotLeafLight)
+        NovaParticleKind.MOTIVATE_PULSE -> {
+            val pulse = 0.85f + (wave + 1f) * 0.16f
+            drawFourPointSparkle(Offset(cx + w * 0.35f, bodyCenterY - h * 0.26f - wave * h * 0.02f), w * 0.044f * pulse, NovaEmeraldGlow)
+            drawFourPointSparkle(Offset(cx - w * 0.34f, bodyCenterY - h * 0.20f + wave * h * 0.02f), w * 0.030f * pulse, NovaGold)
         }
 
-        CompanionMood.MOTIVATING -> {
-            // Left eye open & bright, right eye playful wink
-            drawCircle(MascotFeatureInk, radius = w * 0.027f, center = Offset(cx - eyeDx, eyeY))
-            drawCircle(Color.White, radius = w * 0.009f, center = Offset(cx - eyeDx - w * 0.008f, eyeY - w * 0.008f))
-            val wink = Path().apply {
-                moveTo(cx + eyeDx - w * 0.03f, eyeY + h * 0.006f)
-                quadraticTo(cx + eyeDx, eyeY - h * 0.024f, cx + eyeDx + w * 0.03f, eyeY + h * 0.006f)
-            }
-            drawPath(wink, color = MascotFeatureInk, style = Stroke(strokeW, cap = StrokeCap.Round))
-            val grin = Path().apply {
-                moveTo(cx - w * 0.052f, mouthY - h * 0.002f)
-                quadraticTo(cx, mouthY + h * 0.052f, cx + w * 0.052f, mouthY - h * 0.002f)
-            }
-            drawPath(grin, color = MascotFeatureInk, style = Stroke(strokeW, cap = StrokeCap.Round))
-            // Encouraging spark on side
-            val pulse = 0.8f + floatPhase * 0.3f
-            drawSparkle(Offset(cx + w * 0.34f, cy - h * 0.24f), w * 0.040f * pulse, MascotSparkle)
+        NovaParticleKind.TEAR_DROPS -> {
+            val fall = p * h * 0.22f
+            val alpha = (1f - p * 0.65f).coerceIn(0.3f, 0.95f)
+            drawTeardrop(Offset(cx - w * 0.14f, bodyCenterY - h * 0.04f + fall), w * 0.030f, alpha)
+            drawTeardrop(Offset(cx + w * 0.14f, bodyCenterY - h * 0.02f + ((p + 0.5f) % 1f) * h * 0.22f), w * 0.030f, alpha)
+        }
+
+        NovaParticleKind.MUSIC_NOTES -> {
+            val lift = wave * h * 0.035f
+            drawCircle(NovaPurple, w * 0.026f, Offset(cx - w * 0.34f, bodyCenterY - h * 0.24f + lift))
+            drawLine(NovaPurple, Offset(cx - w * 0.32f, bodyCenterY - h * 0.24f + lift), Offset(cx - w * 0.32f, bodyCenterY - h * 0.33f + lift), w * 0.015f, StrokeCap.Round)
+            drawCircle(NovaSky, w * 0.028f, Offset(cx + w * 0.34f, bodyCenterY - h * 0.28f - lift))
+            drawLine(NovaSky, Offset(cx + w * 0.36f, bodyCenterY - h * 0.28f - lift), Offset(cx + w * 0.36f, bodyCenterY - h * 0.37f - lift), w * 0.015f, StrokeCap.Round)
+        }
+
+        NovaParticleKind.ANGER_STEAM -> {
+            val s = 0.8f + (wave + 1f) * 0.22f
+            val p1 = Offset(cx + w * 0.31f, bodyCenterY - h * 0.28f)
+            drawLine(NovaCoral, Offset(p1.x - w * 0.03f * s, p1.y), Offset(p1.x + w * 0.03f * s, p1.y), w * 0.016f, StrokeCap.Round)
+            drawLine(NovaCoral, Offset(p1.x, p1.y - w * 0.03f * s), Offset(p1.x, p1.y + w * 0.03f * s), w * 0.016f, StrokeCap.Round)
+        }
+
+        NovaParticleKind.CROWN_CONFETTI -> {
+            val fall = p * h * 0.12f
+            drawCircle(NovaGold, w * 0.026f, Offset(cx - w * 0.34f, bodyCenterY - h * 0.32f + fall))
+            drawCircle(NovaEmeraldGlow, w * 0.026f, Offset(cx + w * 0.34f, bodyCenterY - h * 0.34f + fall * 0.8f))
+            drawCircle(NovaSky, w * 0.022f, Offset(cx - w * 0.20f, bodyCenterY - h * 0.42f + fall * 0.6f))
+            drawCircle(NovaCoral, w * 0.022f, Offset(cx + w * 0.22f, bodyCenterY - h * 0.40f + fall * 0.9f))
         }
     }
 }
 
-private fun DrawScope.drawGlossyEyes(
-    cx: Float,
-    eyeDx: Float,
-    eyeY: Float,
-    radius: Float
-) {
-    drawCircle(MascotFeatureInk, radius = radius, center = Offset(cx - eyeDx, eyeY))
-    drawCircle(MascotFeatureInk, radius = radius, center = Offset(cx + eyeDx, eyeY))
-    drawCircle(Color.White, radius = radius * 0.34f, center = Offset(cx - eyeDx - radius * 0.28f, eyeY - radius * 0.28f))
-    drawCircle(Color.White, radius = radius * 0.34f, center = Offset(cx + eyeDx - radius * 0.28f, eyeY - radius * 0.28f))
+private fun DrawScope.drawTeardrop(top: Offset, r: Float, alpha: Float) {
+    val tear = Path().apply {
+        moveTo(top.x, top.y - r)
+        cubicTo(top.x + r * 0.9f, top.y + r * 0.3f, top.x + r * 0.8f, top.y + r * 1.2f, top.x, top.y + r * 1.2f)
+        cubicTo(top.x - r * 0.8f, top.y + r * 1.2f, top.x - r * 0.9f, top.y + r * 0.3f, top.x, top.y - r)
+        close()
+    }
+    drawPath(tear, color = NovaTearBlue.copy(alpha = alpha))
 }
 
-private fun DrawScope.drawMiniZ(origin: Offset, size: Float, strokeWidth: Float) {
+private fun DrawScope.drawMiniZ(origin: Offset, size: Float, strokeWidth: Float, alpha: Float) {
     val path = Path().apply {
         moveTo(origin.x, origin.y)
         lineTo(origin.x + size, origin.y)
         lineTo(origin.x, origin.y + size)
         lineTo(origin.x + size, origin.y + size)
     }
-    drawPath(
-        path = path,
-        color = MascotLeafDark.copy(alpha = 0.75f),
-        style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
-    )
+    drawPath(path, color = NovaSky.copy(alpha = alpha), style = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round))
 }
 
-private fun DrawScope.drawSparkle(center: Offset, radius: Float, color: Color) {
+private fun DrawScope.drawFourPointSparkle(center: Offset, radius: Float, color: Color) {
     val path = Path().apply {
         moveTo(center.x, center.y - radius)
         quadraticTo(center.x, center.y, center.x + radius, center.y)

@@ -51,6 +51,9 @@ import androidx.compose.ui.unit.dp
 import com.example.model.DayOfWeekKey
 import com.example.model.StudySubject
 import com.example.model.StudyTopic
+import com.example.ui.components.NovaAnimState
+import com.example.ui.components.NovaCharacter
+import com.example.ui.components.NovaReactionState
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SproutCard
 import com.example.ui.components.SubjectColorDot
@@ -67,7 +70,9 @@ fun WeeklyPlanScreen(
     onToggleTopicCompleted: (StudyTopic) -> Unit,
     onDeleteTopic: (String) -> Unit,
     onLoadSamplePlan: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    novaReactionState: NovaReactionState = NovaReactionState(activeState = NovaAnimState.MOTIVATING),
+    onNovaTapped: () -> Unit = {}
 ) {
     var selectedDayFilter by remember { mutableStateOf<DayOfWeekKey?>(null) }
     var showAddSubjectDialog by remember { mutableStateOf(false) }
@@ -90,25 +95,54 @@ fun WeeklyPlanScreen(
                 .padding(horizontal = 24.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            // Header Summary Bar
+            // Header Summary Bar with reactive NOVA
             SproutCard(contentPadding = 20.dp) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = "Weekly Study Plan",
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = MaterialTheme.colorScheme.onSurface
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        NovaCharacter(
+                            state = if (novaReactionState.isTransient) {
+                                novaReactionState.activeState
+                            } else if (data.subjects.isEmpty()) {
+                                NovaAnimState.GREETING
+                            } else {
+                                novaReactionState.activeState
+                            },
+                            size = 64.dp,
+                            reducedMotion = data.profile.reducedMotionEnabled,
+                            companionName = data.profile.companionName,
+                            reactionKey = novaReactionState.reactionKey,
+                            onTap = onNovaTapped,
+                            modifier = Modifier.testTag("weekly_plan_nova_mascot")
                         )
-                        Text(
-                            text = "Assigned: ${"%.1f".format(totalPlannedHours)}h / ${data.profile.weeklyTargetHours}h weekly goal • Daily target ${data.todayTargetMinutes}m",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Weekly Study Plan",
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Assigned: ${"%.1f".format(totalPlannedHours)}h / ${data.profile.weeklyTargetHours}h weekly goal • Daily target ${data.todayTargetMinutes}m",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (novaReactionState.isTransient && novaReactionState.caption.isNotBlank()) {
+                                Text(
+                                    text = "${data.profile.companionName}: ${novaReactionState.caption}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
                     }
+                    Spacer(modifier = Modifier.width(12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedButton(
                             onClick = { showAddSubjectDialog = true },

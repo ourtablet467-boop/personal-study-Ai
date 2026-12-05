@@ -41,7 +41,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.example.model.CompanionMood
 import com.example.model.FocusOutcome
 import com.example.model.FocusSessionStatus
 import com.example.viewmodel.FocusSessionState
@@ -71,11 +70,12 @@ fun FocusSessionDialog(
         "%02d:%02d".format(minutes, seconds)
     }
 
-    val mascotMood = when {
-        state.distractionMinutes >= 5 -> CompanionMood.WORRIED
-        !state.isRunning -> CompanionMood.IDLE
-        progress >= 1f -> CompanionMood.CELEBRATING
-        else -> CompanionMood.FOCUSED
+    val novaState = when {
+        state.distractionMinutes >= 5 -> NovaAnimState.FRUSTRATED
+        state.distractionMinutes >= 2 -> NovaAnimState.SIDE_EYE
+        !state.isRunning -> NovaAnimState.THINKING
+        progress >= 1f -> NovaAnimState.CELEBRATING
+        else -> NovaAnimState.STUDYING
     }
 
     Dialog(
@@ -155,11 +155,15 @@ fun FocusSessionDialog(
                     }
                 }
 
-                SproutMascot(
-                    mood = mascotMood,
-                    size = 108.dp,
+                var focusTapKey by remember { mutableStateOf(0L) }
+                NovaCharacter(
+                    state = novaState,
+                    size = 124.dp,
                     reducedMotion = reducedMotion,
-                    companionName = companionName
+                    companionName = companionName,
+                    reactionKey = focusTapKey,
+                    onTap = { focusTapKey += 1L },
+                    modifier = Modifier.testTag("focus_nova_mascot")
                 )
 
                 Text(

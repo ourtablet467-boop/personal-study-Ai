@@ -1,6 +1,6 @@
 {
-  "name": "Sprout",
-  "description": "A minimalist, playful personal AI academic accountability companion for Android tablets.",
+  "name": "NOVA",
+  "description": "An expressive, Duolingo-inspired personal AI academic accountability companion built for HSC students.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
