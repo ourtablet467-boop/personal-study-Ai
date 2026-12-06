@@ -11,38 +11,57 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# Strictly validate Chromium Extension ID format (32 lowercase letters a-p)
+$TrimmedExtId = $ExtensionId.Trim()
+if ($TrimmedExtId -notmatch "^[a-p]{32}$") {
+    throw "Invalid Chrome Extension ID '$ExtensionId'. Expected exactly 32 lowercase characters in range a-p from chrome://extensions."
+}
+
 $InstallDir = Join-Path $env:LOCALAPPDATA "NOVA"
-$AgentDir = Join-Path $InstallDir "windows-agent"
-New-Item -ItemType Directory -Force -Path $AgentDir | Out-Null
+$LogDir = Join-Path $InstallDir "logs"
+New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 
-# Copy Windows companion scripts into %LOCALAPPDATA%\NOVA\windows-agent
+# Existing %LOCALAPPDATA%\NOVA\nova_companion.db (and WAL files) and config.json are strictly preserved across upgrades.
 $SourceDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-Get-ChildItem -Path $SourceDir -Filter "*.py" | Copy-Item -Destination $AgentDir -Force
+$DistDir = Join-Path $SourceDir "dist"
 
-# Locate Python interpreter
-$PythonExe = (Get-Command python.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
-if (-not $PythonExe) {
-    $PythonExe = (Get-Command py.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+$DistDaemonExe = Join-Path $DistDir "nova_windows_agent.exe"
+$DistNativeExe = Join-Path $DistDir "nova_native_host.exe"
+$LocalDaemonExe = Join-Path $SourceDir "nova_windows_agent.exe"
+$LocalNativeExe = Join-Path $SourceDir "nova_native_host.exe"
+
+if ((-not (Test-Path $DistDaemonExe) -or -not (Test-Path $DistNativeExe)) -and
+    (-not (Test-Path $LocalDaemonExe) -or -not (Test-Path $LocalNativeExe))) {
+    $BuildScript = Join-Path $SourceDir "build_windows_release.ps1"
+    if (Test-Path $BuildScript) {
+        Write-Host "Prebuilt Windows .exe binaries not found; building standalone PyInstaller executables..."
+        & $BuildScript
+    }
 }
-if (-not $PythonExe) {
-    throw "Python 3.10+ was not found on PATH. Install Python or build nova_windows_agent.exe via PyInstaller first."
+
+$ResolvedDaemonExe = if (Test-Path $DistDaemonExe) { $DistDaemonExe } elseif (Test-Path $LocalDaemonExe) { $LocalDaemonExe } else { "" }
+$ResolvedNativeExe = if (Test-Path $DistNativeExe) { $DistNativeExe } elseif (Test-Path $LocalNativeExe) { $LocalNativeExe } else { "" }
+
+if (-not $ResolvedDaemonExe -or -not $ResolvedNativeExe) {
+    throw "Missing nova_windows_agent.exe or nova_native_host.exe. Run .\build_windows_release.ps1 with PyInstaller installed before installing."
 }
 
-# Create Native Messaging launcher .cmd (Chrome spawns this with --native-host)
-$NativeHostCmd = Join-Path $InstallDir "nova_native_host.cmd"
-@"
-@echo off
-"$PythonExe" "$AgentDir\nova_windows_agent.py" --native-host %*
-"@ | Set-Content -Path $NativeHostCmd -Encoding ASCII
+$InstalledDaemonExe = Join-Path $InstallDir "nova_windows_agent.exe"
+$InstalledNativeExe = Join-Path $InstallDir "nova_native_host.exe"
 
-# Create Daemon launcher .cmd
-$DaemonCmd = Join-Path $InstallDir "nova_companion_start.cmd"
-@"
-@echo off
-start "" /B "$PythonExe"w "$AgentDir\nova_windows_agent.py"
-"@ | Set-Content -Path $DaemonCmd -Encoding ASCII
+Copy-Item -Path $ResolvedDaemonExe -Destination $InstalledDaemonExe -Force
+Copy-Item -Path $ResolvedNativeExe -Destination $InstalledNativeExe -Force
 
-# Generate config.json in %LOCALAPPDATA%\NOVA\config.json if missing (no secrets/tokens embedded)
+# Remove any legacy .cmd wrapper artifacts from prior Phase 4.2 alpha installs
+foreach ($LegacyCmd in @("nova_native_host.cmd", "nova_companion_start.cmd")) {
+    $LegacyPath = Join-Path $InstallDir $LegacyCmd
+    if (Test-Path $LegacyPath) {
+        Remove-Item -Path $LegacyPath -Force
+    }
+}
+
+# Generate config.json only if absent (never overwrites custom user rules or device config; no secrets embedded)
 $ConfigPath = Join-Path $InstallDir "config.json"
 if (-not (Test-Path $ConfigPath)) {
     $DefaultConfig = @{
@@ -61,27 +80,39 @@ if (-not (Test-Path $ConfigPath)) {
     $DefaultConfig | ConvertTo-Json -Depth 4 | Set-Content -Path $ConfigPath -Encoding UTF8
 }
 
-# Write NativeMessagingHosts manifest with Extension ID
+# Write NativeMessagingHosts manifest pointing directly to standalone nova_native_host.exe (no .cmd/.bat wrapper)
 $ManifestPath = Join-Path $InstallDir "com.nova.local_bridge.json"
 $Manifest = @{
     name = "com.nova.local_bridge"
     description = "NOVA Windows Companion Native Messaging Bridge"
-    path = $NativeHostCmd
+    path = $InstalledNativeExe
     type = "stdio"
-    allowed_origins = @("chrome-extension://$ExtensionId/")
+    allowed_origins = @("chrome-extension://$TrimmedExtId/")
 }
 $Manifest | ConvertTo-Json -Depth 3 | Set-Content -Path $ManifestPath -Encoding UTF8
 
-# Register HKCU NativeMessagingHosts entry for Google Chrome (non-admin per-user install)
-$RegPath = "HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.nova.local_bridge"
-New-Item -Path $RegPath -Force | Out-Null
-Set-ItemProperty -Path $RegPath -Name "(Default)" -Value $ManifestPath
-
-if ($EnableAutoStart) {
-    $RunPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
-    Set-ItemProperty -Path $RunPath -Name "NOVACompanion" -Value "`"$PythonExe`" `"$AgentDir\nova_windows_agent.py`""
-    Write-Host "Enabled HKCU Run autostart as requested."
+# Register per-user HKCU NativeMessagingHosts keys for both Google Chrome and Microsoft Edge (no admin needed)
+$BrowserRegPaths = @(
+    "HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.nova.local_bridge",
+    "HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\com.nova.local_bridge"
+)
+foreach ($RegPath in $BrowserRegPaths) {
+    New-Item -Path $RegPath -Force | Out-Null
+    Set-ItemProperty -Path $RegPath -Name "(Default)" -Value $ManifestPath
 }
 
-Write-Host "NOVA Windows Companion installed to $InstallDir"
-Write-Host "Registered com.nova.local_bridge for chrome-extension://$ExtensionId/"
+# Strictly opt-in autostart
+$RunPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+if ($EnableAutoStart) {
+    if (-not (Test-Path $RunPath)) {
+        New-Item -Path $RunPath -Force | Out-Null
+    }
+    Set-ItemProperty -Path $RunPath -Name "NOVACompanion" -Value "`"$InstalledDaemonExe`""
+    Write-Host "Enabled opt-in HKCU Run autostart for $InstalledDaemonExe."
+} else {
+    Write-Host "HKCU Run autostart skipped (pass -EnableAutoStart to enable)."
+}
+
+Write-Host "NOVA Windows Companion installed cleanly to $InstallDir"
+Write-Host "Registered Native Messaging EXE: $InstalledNativeExe"
+Write-Host "Allowed Chrome/Edge Extension Origin: chrome-extension://$TrimmedExtId/"

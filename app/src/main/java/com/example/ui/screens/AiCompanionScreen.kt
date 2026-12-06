@@ -128,7 +128,7 @@ fun AiCompanionScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = if (isBusy) "Thinking with Gemini..." else "${personality.label} accountability",
+                            text = if (isBusy) "Thinking with live Gemini AI..." else "${personality.label} accountability • Live Gemini AI",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

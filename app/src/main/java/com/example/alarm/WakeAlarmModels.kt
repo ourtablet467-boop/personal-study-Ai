@@ -82,7 +82,7 @@ data class WakeAlarmConfig(
     val studyMusicName: String = "",
     val musicVolumePercent: Int = 28,
     val snoozeMinutes: Int = 5,
-    val maxSnoozes: Int = 3,
+    val maxSnoozes: Int = 0,
     val primaryDeviceId: String = "",
     val customMessage: String = "",
     val favoriteMessageIds: Set<String> = emptySet(),

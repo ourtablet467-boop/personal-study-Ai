@@ -65,6 +65,7 @@ export function HomePage({
   const [manualMinutes, setManualMinutes] = useState('45');
   const [manualNote, setManualNote] = useState('');
   const [savingManual, setSavingManual] = useState(false);
+  const [tappedMood, setTappedMood] = useState<'HAPPY' | 'CURIOUS' | 'MOTIVATING' | null>(null);
 
   const nowMs = Date.now();
   const remoteActiveLease =
@@ -117,10 +118,24 @@ export function HomePage({
         <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-start gap-4">
             <NovaMascot
-              mood={analytics.todayVerifiedMinutes >= profile.dailyTargetMinutes ? 'CELEBRATING' : 'FOCUSED'}
-              size={64}
+              mood={
+                tappedMood ??
+                (analytics.todayVerifiedMinutes >= profile.dailyTargetMinutes
+                  ? 'CELEBRATING'
+                  : analytics.todayVerifiedMinutes > 0
+                  ? 'STUDYING'
+                  : 'FOCUSED')
+              }
+              size={70}
               reducedMotion={profile.reducedMotionEnabled}
               className="shrink-0"
+              onClick={() => {
+                const cycle: Array<'HAPPY' | 'CURIOUS' | 'MOTIVATING'> = ['HAPPY', 'CURIOUS', 'MOTIVATING'];
+                const next = tappedMood
+                  ? cycle[(cycle.indexOf(tappedMood) + 1) % cycle.length]
+                  : 'HAPPY';
+                setTappedMood(next);
+              }}
             />
             <div>
               <p className="text-xs font-semibold uppercase tracking-wider text-indigo-300">

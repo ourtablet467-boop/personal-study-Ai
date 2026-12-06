@@ -1,6 +1,10 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -8,12 +12,17 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -27,8 +36,14 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.model.DayOfWeekKey
@@ -149,6 +164,15 @@ fun AddEditRivalDialog(
                     )
                 }
 
+                SliderLabelRow("Target Exam Year", "${examYear.roundToInt()}")
+                Slider(
+                    value = examYear,
+                    onValueChange = { examYear = it.roundToInt().toFloat().coerceIn(2025f, 2035f) },
+                    valueRange = 2025f..2035f,
+                    steps = 9,
+                    modifier = Modifier.testTag("rival_exam_year_slider")
+                )
+
                 OutlinedTextField(
                     value = subjectsCsv,
                     onValueChange = { if (it.length <= 240) subjectsCsv = it },
@@ -239,6 +263,52 @@ fun AddEditRivalDialog(
                     }
                 }
 
+                Text("Desk Accent Color", style = MaterialTheme.typography.labelLarge)
+                val themeSwatches = listOf(
+                    nova.greenAccent to "Emerald",
+                    nova.skyAccent to "Sky Blue",
+                    nova.orangeAccent to "Amber",
+                    nova.coralAccent to "Coral",
+                    nova.purpleAccent to "Violet",
+                    nova.goldAccent to "Gold"
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    themeSwatches.forEachIndexed { idx, (swatchColor, swatchName) ->
+                        val selected = colorIndex == idx
+                        Surface(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .clickable(
+                                    role = Role.RadioButton,
+                                    onClickLabel = "Select $swatchName desk accent"
+                                ) { colorIndex = idx }
+                                .semantics { contentDescription = "$swatchName accent color" }
+                                .testTag("rival_color_swatch_$idx"),
+                            shape = CircleShape,
+                            color = swatchColor,
+                            border = BorderStroke(
+                                if (selected) 3.dp else 1.dp,
+                                if (selected) MaterialTheme.colorScheme.onSurface else Color.Transparent
+                            )
+                        ) {
+                            if (selected) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Text("Weekly Rest Day", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     DayOfWeekKey.entries.forEach { d ->
@@ -278,14 +348,35 @@ fun AddEditRivalDialog(
                     valueRange = 2f..56f
                 )
 
-                SliderLabelRow("Session range & break", "${sessionMin.roundToInt()}–${sessionMax.roundToInt()}m • ${breakMin.roundToInt()}m break")
+                SliderLabelRow("Min session length", "${sessionMin.roundToInt()} min")
+                Slider(
+                    value = sessionMin,
+                    onValueChange = {
+                        sessionMin = (it / 5f).roundToInt() * 5f
+                        if (sessionMax < sessionMin) sessionMax = sessionMin
+                    },
+                    valueRange = 20f..90f,
+                    modifier = Modifier.testTag("rival_session_min_slider")
+                )
+
+                SliderLabelRow("Max session length", "${sessionMax.roundToInt()} min")
                 Slider(
                     value = sessionMax,
                     onValueChange = {
                         sessionMax = (it / 5f).roundToInt() * 5f
                         if (sessionMin > sessionMax) sessionMin = sessionMax
                     },
-                    valueRange = 25f..95f
+                    valueRange = 25f..95f,
+                    modifier = Modifier.testTag("rival_session_max_slider")
+                )
+
+                SliderLabelRow("Break between sessions", "${breakMin.roundToInt()} min")
+                Slider(
+                    value = breakMin,
+                    onValueChange = { breakMin = (it / 5f).roundToInt() * 5f },
+                    valueRange = 5f..20f,
+                    steps = 2,
+                    modifier = Modifier.testTag("rival_break_min_slider")
                 )
 
                 SliderLabelRow("Consistency", "${consistency.roundToInt()}%")

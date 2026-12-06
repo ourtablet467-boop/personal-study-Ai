@@ -296,13 +296,72 @@ class WindowsCompanionTestSuite(unittest.TestCase):
         overlay.disarm()
         self.assertFalse(overlay.state.visible)
 
-        # TrayController snapshot & pause toggle
+        # TrayController snapshot, pause toggle, shield toggle, diagnostics report
         self.store.set_active_user_id("uid_A")
-        tray = TrayController(self.store)
+        self.store.set_state("last_sync_at_ms", "1765000000000")
+        tray = TrayController(self.store, data_dir=self.tmp_path)
         snap1 = tray.get_snapshot()
         self.assertFalse(snap1.monitoring_paused)
+        self.assertFalse(snap1.focus_shield_active)
         tray.toggle_pause()
         self.assertTrue(tray.get_snapshot().monitoring_paused)
+        self.assertTrue(tray.toggle_focus_shield())
+        self.assertTrue(tray.get_snapshot().focus_shield_active)
+        diag_text = tray.get_diagnostics_text()
+        self.assertIn("uid_A", diag_text)
+        self.assertIn("Armed (Reversible)", diag_text)
+        self.assertIn("com.nova.local_bridge", diag_text)
+        self.assertNotIn("Never synced", diag_text)
+        diag_file = tray.write_diagnostics_snapshot()
+        self.assertTrue(diag_file.exists())
+
+    def test_native_host_main_emits_strictly_binary_framed_json_on_stdout(self) -> None:
+        import native_host_main
+
+        cfg_path = self.tmp_path / "config.json"
+        save_config(cfg_path, {"device_id": "win_hp_test", "device_name": "HP EliteBook G6"})
+        req_bytes = encode_native_message({"type": "PING", "requestId": "main_ping_1"})
+        stdin_buf = io.BytesIO(req_bytes)
+        stdout_buf = io.BytesIO()
+
+        exit_code = native_host_main.main(
+            ["--config", str(cfg_path), "--data-dir", str(self.tmp_path), "chrome-extension://abcdefghijklmnopabcdefghijklmnop/"],
+            stdin=stdin_buf,
+            stdout=stdout_buf,
+        )
+        self.assertEqual(exit_code, 0)
+        stdout_buf.seek(0)
+        first_msg = read_native_message(stdout_buf)
+        self.assertIsNotNone(first_msg)
+        self.assertEqual(first_msg["type"], "PONG")
+        self.assertEqual(first_msg["requestId"], "main_ping_1")
+        # Nothing else should remain on stdout (zero banners/prints corrupting Chrome pipe)
+        self.assertEqual(stdout_buf.read(), b"")
+
+    def test_packaging_manifests_use_exe_host_with_no_cmd_wrappers(self) -> None:
+        import json
+
+        manifest = json.loads((AGENT_DIR / "com.nova.local_bridge.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["name"], "com.nova.local_bridge")
+        self.assertEqual(manifest["type"], "stdio")
+        self.assertTrue(manifest["path"].endswith("nova_native_host.exe"))
+        self.assertNotIn(".cmd", manifest["path"].lower())
+        self.assertNotIn(".bat", manifest["path"].lower())
+
+        installer_ps1 = (AGENT_DIR / "install_nova_companion.ps1").read_text(encoding="utf-8")
+        self.assertIn("^[a-p]{32}$", installer_ps1)
+        self.assertIn("nova_native_host.exe", installer_ps1)
+        self.assertIn(r"HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.nova.local_bridge", installer_ps1)
+        self.assertIn(r"HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\com.nova.local_bridge", installer_ps1)
+        self.assertIn("EnableAutoStart", installer_ps1)
+
+        uninstaller_ps1 = (AGENT_DIR / "uninstall_nova_companion.ps1").read_text(encoding="utf-8")
+        self.assertIn("-PurgeData", uninstaller_ps1)
+        self.assertIn("Microsoft\\Edge\\NativeMessagingHosts", uninstaller_ps1)
+
+        host_spec = (AGENT_DIR / "nova_native_host.spec").read_text(encoding="utf-8")
+        self.assertIn("native_host_main.py", host_spec)
+        self.assertIn("console=True", host_spec)
 
     def test_config_persistence_strips_secrets_and_loads_defaults(self) -> None:
         cfg_file = self.tmp_path / "config.json"

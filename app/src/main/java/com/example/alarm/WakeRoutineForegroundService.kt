@@ -47,13 +47,94 @@ class WakeRoutineForegroundService : Service() {
         private val _activeTriggerEpochMs = MutableStateFlow(0L)
         val activeTriggerEpochMs: StateFlow<Long> = _activeTriggerEpochMs.asStateFlow()
 
+        private val _fgsStartError = MutableStateFlow<String?>(null)
+        val fgsStartError: StateFlow<String?> = _fgsStartError.asStateFlow()
+
+        private val _queuedOccurrences = MutableStateFlow<List<QueuedWakeOccurrence>>(emptyList())
+        val queuedOccurrences: StateFlow<List<QueuedWakeOccurrence>> = _queuedOccurrences.asStateFlow()
+
+        data class RecoveryResolution(
+            val action: String,
+            val alarmId: String,
+            val triggerEpochMs: Long,
+            val shouldStopImmediately: Boolean = false
+        )
+
+        /**
+         * Resolves intent or null-intent OS restart parameters strictly against persisted active routine state.
+         */
+        fun resolveCommandParameters(
+            intentAction: String?,
+            intentAlarmId: String?,
+            intentTriggerEpochMs: Long,
+            persisted: LightRoutinePersistedState?,
+            nowEpochMs: Long = System.currentTimeMillis()
+        ): RecoveryResolution {
+            if (intentAction != null) {
+                val safeId = intentAlarmId?.takeIf { it.isNotBlank() }
+                    ?: persisted?.alarmId?.takeIf { it.isNotBlank() }
+                    ?: "primary"
+                val safeTrigger = when {
+                    intentTriggerEpochMs > 0L -> intentTriggerEpochMs
+                    persisted != null && persisted.alarmId == safeId && persisted.triggerEpochMs > 0L -> persisted.triggerEpochMs
+                    else -> nowEpochMs
+                }
+                return RecoveryResolution(
+                    action = intentAction,
+                    alarmId = safeId,
+                    triggerEpochMs = safeTrigger,
+                    shouldStopImmediately = false
+                )
+            }
+            // OS START_STICKY process restart (intent == null): NEVER reset blindly to loud "primary"
+            if (persisted == null ||
+                persisted.completed ||
+                persisted.protocolState == WakeProtocolState.EMERGENCY_OVERRIDE ||
+                persisted.protocolState == WakeProtocolState.IDLE
+            ) {
+                return RecoveryResolution(
+                    action = ACTION_STOP_ROUTINE,
+                    alarmId = persisted?.alarmId ?: "primary",
+                    triggerEpochMs = 0L,
+                    shouldStopImmediately = true
+                )
+            }
+            val resumeAction = when {
+                persisted.protocolState == WakeProtocolState.RINGING &&
+                    persisted.confirmedElapsedMs == 0L &&
+                    !persisted.manuallyConfirmed -> ACTION_START_ALARM
+                else -> ACTION_START_LIGHT_ROUTINE
+            }
+            return RecoveryResolution(
+                action = resumeAction,
+                alarmId = persisted.alarmId.ifBlank { "primary" },
+                triggerEpochMs = persisted.triggerEpochMs.takeIf { it > 0L } ?: nowEpochMs,
+                shouldStopImmediately = false
+            )
+        }
+
+        fun refreshQueuedOccurrences(context: Context, known: List<QueuedWakeOccurrence>? = null) {
+            _queuedOccurrences.value = known ?: WakeOccurrenceQueueStore(context).loadQueued()
+        }
+
+        fun clearQueuedOccurrences(context: Context) {
+            val qStore = WakeOccurrenceQueueStore(context)
+            qStore.loadQueued().forEach { WakeAlarmScheduler.dismissQueuedNotification(context, it.alarmId) }
+            qStore.clearAll()
+            _queuedOccurrences.value = emptyList()
+        }
+
+        fun clearFgsError() {
+            _fgsStartError.value = null
+        }
+
         fun startAlarmForeground(
             context: Context,
             alarmId: String,
             triggerEpochMs: Long,
             messageText: String,
             messageStyle: String
-        ) {
+        ): Boolean {
             val intent = Intent(context, WakeRoutineForegroundService::class.java).apply {
                 action = ACTION_START_ALARM
                 putExtra(EXTRA_ALARM_ID, alarmId)
@@ -61,25 +142,43 @@ class WakeRoutineForegroundService : Service() {
                 putExtra(EXTRA_MESSAGE_TEXT, messageText)
                 putExtra(EXTRA_MESSAGE_STYLE, messageStyle)
             }
-            runCatching { ContextCompat.startForegroundService(context, intent) }
+            return runCatching {
+                ContextCompat.startForegroundService(context, intent)
+            }.onSuccess {
+                _fgsStartError.value = null
+            }.onFailure { err ->
+                _fgsStartError.value = "Foreground alarm start blocked: ${err.localizedMessage ?: err::class.simpleName}"
+            }.isSuccess
         }
 
-        fun startLightRoutine(context: Context, alarmId: String, triggerEpochMs: Long) {
+        fun startLightRoutine(context: Context, alarmId: String, triggerEpochMs: Long): Boolean {
             val intent = Intent(context, WakeRoutineForegroundService::class.java).apply {
                 action = ACTION_START_LIGHT_ROUTINE
                 putExtra(EXTRA_ALARM_ID, alarmId)
                 putExtra(EXTRA_TRIGGER_EPOCH_MS, triggerEpochMs)
             }
-            runCatching { ContextCompat.startForegroundService(context, intent) }
+            return runCatching {
+                ContextCompat.startForegroundService(context, intent)
+            }.onSuccess {
+                _fgsStartError.value = null
+            }.onFailure { err ->
+                _fgsStartError.value = "Foreground light routine blocked: ${err.localizedMessage ?: err::class.simpleName}"
+            }.isSuccess
         }
 
-        fun confirmManually(context: Context, alarmId: String, triggerEpochMs: Long) {
+        fun confirmManually(context: Context, alarmId: String, triggerEpochMs: Long): Boolean {
             val intent = Intent(context, WakeRoutineForegroundService::class.java).apply {
                 action = ACTION_MANUAL_CONFIRM
                 putExtra(EXTRA_ALARM_ID, alarmId)
                 putExtra(EXTRA_TRIGGER_EPOCH_MS, triggerEpochMs)
             }
-            runCatching { context.startService(intent) }
+            return runCatching {
+                context.startService(intent)
+            }.onSuccess {
+                _fgsStartError.value = null
+            }.onFailure { err ->
+                _fgsStartError.value = "Manual confirm service error: ${err.localizedMessage ?: err::class.simpleName}"
+            }.isSuccess
         }
 
         fun stopService(context: Context) {
@@ -104,19 +203,28 @@ class WakeRoutineForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val action = intent?.action ?: ACTION_START_ALARM
-        if (action == ACTION_STOP_ROUTINE) {
+        val routineStore = WakeLightRoutineStore(this)
+        val persisted = routineStore.loadActive()
+        val resolved = resolveCommandParameters(
+            intentAction = intent?.action,
+            intentAlarmId = intent?.getStringExtra(EXTRA_ALARM_ID),
+            intentTriggerEpochMs = intent?.getLongExtra(EXTRA_TRIGGER_EPOCH_MS, 0L) ?: 0L,
+            persisted = persisted
+        )
+        if (resolved.action == ACTION_STOP_ROUTINE || resolved.shouldStopImmediately) {
             stopAllMonitors()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
 
+        val action = resolved.action
         val store = WakeAlarmConfigStore(this)
-        val alarmId = intent?.getStringExtra(EXTRA_ALARM_ID)?.takeIf { it.isNotBlank() } ?: "primary"
+        val alarmId = resolved.alarmId
         val loadedConfig = store.getAlarm(alarmId) ?: store.loadSync(alarmId)
-        val incomingTrigger = intent?.getLongExtra(EXTRA_TRIGGER_EPOCH_MS, 0L) ?: 0L
-        val triggerMs = if (incomingTrigger > 0L) incomingTrigger else activeTriggerMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+        val triggerMs = resolved.triggerEpochMs.takeIf { it > 0L }
+            ?: activeTriggerMs.takeIf { it > 0L }
+            ?: System.currentTimeMillis()
 
         val msg = intent?.getStringExtra(EXTRA_MESSAGE_TEXT).orEmpty().ifBlank {
             activeMessage.ifBlank { WakeAlarmMessages.resolveAlarmMessageOffline(loadedConfig).text }
@@ -130,6 +238,7 @@ class WakeRoutineForegroundService : Service() {
         activeMessage = msg
         activeStyle = style
         _activeTriggerEpochMs.value = triggerMs
+        refreshQueuedOccurrences(this)
 
         WakeAlarmReceiver.ensureChannel(this)
         val notif = buildNotification(loadedConfig, _liveSnapshot.value)
@@ -152,9 +261,14 @@ class WakeRoutineForegroundService : Service() {
                 gracePeriodMs = 8_000L,
                 sensorAvailable = hasSensor
             )
-            WakeLightRoutineStore(this).loadForTrigger(triggerMs, loadedConfig.alarmId)?.let { saved ->
+            routineStore.loadForTrigger(triggerMs, loadedConfig.alarmId)?.let { saved ->
                 created.restoreState(saved)
-                if (saved.confirmedElapsedMs > 0L || saved.manuallyConfirmed) {
+                if (saved.confirmedElapsedMs > 0L ||
+                    saved.manuallyConfirmed ||
+                    saved.protocolState == WakeProtocolState.LIGHT_ROUTINE_ACTIVE ||
+                    saved.protocolState == WakeProtocolState.LIGHT_TOO_LOW_GRACE ||
+                    saved.protocolState == WakeProtocolState.DARKNESS_REMINDER
+                ) {
                     lightRoutineStarted = true
                 }
             }
@@ -169,7 +283,17 @@ class WakeRoutineForegroundService : Service() {
             ACTION_START_LIGHT_ROUTINE -> {
                 lightRoutineStarted = true
                 tracker?.onMonitoringResumed(System.currentTimeMillis())
-                WakeAlarmPlaybackController.transitionToLightAmbience(this, triggerMs, loadedConfig)
+                val snap = tracker?.snapshot()
+                if (snap?.alarmRetriggeredByDarkness == true ||
+                    snap?.protocolState == WakeProtocolState.DARKNESS_REMINDER
+                ) {
+                    WakeAlarmPlaybackController.onDarknessRetrigger(this, triggerMs, loadedConfig)
+                } else {
+                    WakeAlarmPlaybackController.transitionToLightAmbience(this, triggerMs, loadedConfig)
+                }
+                routineStore.save((tracker?.exportState(triggerMs) ?: LightRoutinePersistedState(alarmId = loadedConfig.alarmId, triggerEpochMs = triggerMs)).copy(
+                    protocolState = snap?.protocolState ?: WakeProtocolState.WAITING_FOR_LIGHT_CONFIRMATION
+                ))
                 ensureMonitoringLoops()
             }
             ACTION_MANUAL_CONFIRM -> {
@@ -178,6 +302,7 @@ class WakeRoutineForegroundService : Service() {
                 if (snap != null) {
                     _liveSnapshot.value = snap
                 }
+                tracker?.exportState(triggerMs)?.let { routineStore.save(it) }
                 WakeAlarmPlaybackController.transitionToLightAmbience(this, triggerMs, loadedConfig)
                 ensureMonitoringLoops()
             }

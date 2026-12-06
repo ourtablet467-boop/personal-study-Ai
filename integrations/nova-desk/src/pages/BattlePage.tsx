@@ -1,11 +1,26 @@
 import { useMemo, useState } from 'react';
-import { Bot, Pause, Play, Plus, RotateCcw, Sparkles, Swords, Trash2 } from 'lucide-react';
+import {
+  Archive,
+  ArchiveRestore,
+  Bot,
+  Lightbulb,
+  Pause,
+  Pencil,
+  Play,
+  Plus,
+  RotateCcw,
+  Sparkles,
+  Swords,
+  Trash2,
+  X
+} from 'lucide-react';
 import type { FullProgressAnalytics } from '../lib/analytics';
 import { formatMinutesCompact } from '../lib/dateUtils';
 import type {
   DayOfWeekKey,
   PseudoRivalPreset,
   PseudoRivalProfile,
+  PseudoRivalStatus,
   ReadingRoomFilter,
   RivalAvatarStyle,
   RivalDifficulty,
@@ -15,10 +30,11 @@ import type {
   StudyTopic,
   UserProfile
 } from '../lib/models';
-import { DAY_LABELS, DAY_OF_WEEK_KEYS } from '../lib/models';
+import { DAY_LABELS, DAY_OF_WEEK_KEYS, SUBJECT_COLORS } from '../lib/models';
 import {
   buildReadingRoomParticipants,
   DIFFICULTY_DEFAULTS,
+  MAX_HEALTHY_DAILY_MINUTES,
   PRESET_DEFAULTS,
   WINDOW_HOURS
 } from '../lib/pseudoRivalEngine';
@@ -46,6 +62,174 @@ const FILTER_OPTIONS: Array<{ id: ReadingRoomFilter; label: string }> = [
   { id: 'BY_SUBJECT', label: 'Subject-wise' }
 ];
 
+const AVATAR_STYLES: Array<{ id: RivalAvatarStyle; label: string }> = [
+  { id: 'CYBER_OWL', label: 'Cyber Owl' },
+  { id: 'EMERALD_SCHOLAR', label: 'Emerald Scholar' },
+  { id: 'SKY_NAVIGATOR', label: 'Sky Navigator' },
+  { id: 'AMBER_LANTERN', label: 'Amber Lantern' },
+  { id: 'VIOLET_COSMOS', label: 'Violet Cosmos' },
+  { id: 'CORAL_SPRINTER', label: 'Coral Sprinter' }
+];
+
+const THEME_SWATCH_LABELS = ['Emerald', 'Sky', 'Amber', 'Coral', 'Violet', 'Teal'];
+
+function RivalAvatarBadge({
+  style,
+  themeIndex,
+  status
+}: {
+  style: RivalAvatarStyle;
+  themeIndex: number;
+  status: PseudoRivalStatus;
+}) {
+  const accent = SUBJECT_COLORS[((themeIndex % 6) + 6) % 6];
+  return (
+    <div
+      className="relative flex h-12 w-12 shrink-0 items-center justify-center rounded-full border-2 bg-nova-surfaceAlt"
+      style={{ borderColor: accent }}
+    >
+      <svg width="32" height="32" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+        <circle cx="18" cy="18" r="15" fill={accent} fillOpacity="0.22" />
+        {style === 'CYBER_OWL' && (
+          <>
+            <path d="M9 14 L12 8 L16 12 H20 L24 8 L27 14 V24 C27 28 23 30 18 30 C13 30 9 28 9 24 Z" fill={accent} />
+            <circle cx="14.5" cy="17" r="2.2" fill="#FFFFFF" />
+            <circle cx="21.5" cy="17" r="2.2" fill="#FFFFFF" />
+          </>
+        )}
+        {style === 'AMBER_LANTERN' && (
+          <>
+            <path d="M18 7 V11" stroke={accent} strokeWidth="2.5" strokeLinecap="round" />
+            <rect x="12" y="12" width="12" height="15" rx="4" fill={accent} />
+            <circle cx="18" cy="19.5" r="3" fill="#FEF08A" />
+          </>
+        )}
+        {style === 'SKY_NAVIGATOR' && (
+          <>
+            <circle cx="18" cy="18" r="9.5" fill={accent} />
+            <path d="M12 22 L24 14 L19.5 22 L12 22 Z" fill="#FFFFFF" />
+          </>
+        )}
+        {(style === 'EMERALD_SCHOLAR' || style === 'VIOLET_COSMOS' || style === 'CORAL_SPRINTER') && (
+          <>
+            <circle cx="18" cy="18" r="9.5" fill={accent} />
+            <path d="M12 19 L18 14 L24 19 L18 24 Z" fill="#FFFFFF" fillOpacity="0.88" />
+          </>
+        )}
+      </svg>
+      {status === 'STUDYING' && (
+        <span
+          title="Currently in study block"
+          className="absolute -bottom-0.5 -right-0.5 h-3.5 w-3.5 rounded-full border-2 border-nova-surface bg-emerald-400"
+        />
+      )}
+    </div>
+  );
+}
+
+interface RivalDraftState {
+  id: string | null;
+  displayName: string;
+  nickname: string;
+  goalNote: string;
+  academicLevel: string;
+  examYear: number;
+  academicGroup: string;
+  subjectsCsv: string;
+  strongSubjectsCsv: string;
+  weakSubjectsCsv: string;
+  bio: string;
+  preset: PseudoRivalPreset;
+  difficulty: RivalDifficulty;
+  preferredStudyWindow: RivalStudyWindow;
+  avatarStyle: RivalAvatarStyle;
+  colorThemeIndex: number;
+  restDayKey: DayOfWeekKey;
+  dailyTargetMinMin: number;
+  dailyTargetMaxMin: number;
+  weeklyTargetHours: number;
+  sessionMinMinutes: number;
+  sessionMaxMinutes: number;
+  breakMinutes: number;
+  consistencyPercent: number;
+  variabilityPercent: number;
+  paused: boolean;
+  archived: boolean;
+  historyResetEpochMs: number;
+}
+
+function createDraftFromProfile(
+  profile: UserProfile,
+  existing: PseudoRivalProfile | null
+): RivalDraftState {
+  if (existing) {
+    return {
+      id: existing.id,
+      displayName: existing.displayName,
+      nickname: existing.nickname,
+      goalNote: existing.goalNote,
+      academicLevel: existing.academicLevel || 'HSC',
+      examYear: existing.examYear || 2027,
+      academicGroup: existing.academicGroup || 'Science',
+      subjectsCsv: existing.subjectsCsv,
+      strongSubjectsCsv: existing.strongSubjectsCsv,
+      weakSubjectsCsv: existing.weakSubjectsCsv,
+      bio: existing.bio,
+      preset: existing.preset,
+      difficulty: existing.difficulty,
+      preferredStudyWindow: existing.preferredStudyWindow,
+      avatarStyle: existing.avatarStyle,
+      colorThemeIndex: existing.colorThemeIndex,
+      restDayKey: existing.restDayKey,
+      dailyTargetMinMin: existing.dailyTargetMinMin,
+      dailyTargetMaxMin: Math.min(MAX_HEALTHY_DAILY_MINUTES, existing.dailyTargetMaxMin),
+      weeklyTargetHours: existing.weeklyTargetHours,
+      sessionMinMinutes: existing.sessionMinMinutes,
+      sessionMaxMinutes: existing.sessionMaxMinutes,
+      breakMinutes: existing.breakMinutes,
+      consistencyPercent: existing.consistencyPercent,
+      variabilityPercent: existing.variabilityPercent,
+      paused: existing.paused,
+      archived: existing.archived,
+      historyResetEpochMs: existing.historyResetEpochMs
+    };
+  }
+  const preset: PseudoRivalPreset = 'THE_CONSISTENT_ONE';
+  const difficulty: RivalDifficulty = 'COMPETITIVE';
+  const pDef = PRESET_DEFAULTS[preset];
+  const dDef = DIFFICULTY_DEFAULTS[difficulty];
+  return {
+    id: null,
+    displayName: '',
+    nickname: '',
+    goalNote: '',
+    academicLevel: profile.academicLevel || 'HSC',
+    examYear: profile.examYear || 2027,
+    academicGroup: profile.academicGroup || 'Science',
+    subjectsCsv: 'Physics, Chemistry, Higher Math, Biology',
+    strongSubjectsCsv: 'Physics',
+    weakSubjectsCsv: 'Organic Chemistry',
+    bio: pDef.summary,
+    preset,
+    difficulty,
+    preferredStudyWindow: pDef.window,
+    avatarStyle: 'VIOLET_COSMOS',
+    colorThemeIndex: 4,
+    restDayKey: 'FRI',
+    dailyTargetMinMin: dDef.minMin,
+    dailyTargetMaxMin: dDef.maxMin,
+    weeklyTargetHours: dDef.weeklyHours,
+    sessionMinMinutes: pDef.sessionMin,
+    sessionMaxMinutes: pDef.sessionMax,
+    breakMinutes: pDef.breakMin,
+    consistencyPercent: dDef.consistency,
+    variabilityPercent: 20,
+    paused: false,
+    archived: false,
+    historyResetEpochMs: 0
+  };
+}
+
 export function BattlePage({
   profile,
   analytics,
@@ -63,17 +247,13 @@ export function BattlePage({
 }: BattlePageProps) {
   const [filter, setFilter] = useState<ReadingRoomFilter>('TODAY');
   const [selectedSubject, setSelectedSubject] = useState(subjects[0]?.name ?? 'Physics');
-  const [showForm, setShowForm] = useState(false);
+  const [showArchived, setShowArchived] = useState(false);
+  const [formOpen, setFormOpen] = useState(false);
+  const [draft, setDraft] = useState<RivalDraftState>(() => createDraftFromProfile(profile, null));
+  const [saving, setSaving] = useState(false);
 
-  // Add/Edit form fields
-  const [displayName, setDisplayName] = useState('');
-  const [nickname, setNickname] = useState('');
-  const [preset, setPreset] = useState<PseudoRivalPreset>('THE_CONSISTENT_ONE');
-  const [difficulty, setDifficulty] = useState<RivalDifficulty>('COMPETITIVE');
-  const [studyWindow, setStudyWindow] = useState<RivalStudyWindow>('MORNING');
-  const [subjectsCsv, setSubjectsCsv] = useState('Physics, Chemistry, Higher Math');
-  const [restDay, setRestDay] = useState<DayOfWeekKey>('FRI');
-  const [goalNote, setGoalNote] = useState('');
+  const activeRivals = useMemo(() => rivals.filter((r) => !r.archived), [rivals]);
+  const archivedRivals = useMemo(() => rivals.filter((r) => r.archived), [rivals]);
 
   const participants = useMemo(
     () =>
@@ -85,7 +265,7 @@ export function BattlePage({
         todayStudiedMinutes: analytics.todayVerifiedMinutes + analytics.todayManualMinutes,
         weekStudiedMinutes: analytics.verifiedStudyMinutesWeek + analytics.manualStudyMinutesWeek,
         currentStreakDays: analytics.currentStreakDays,
-        rivals,
+        rivals: activeRivals,
         filter,
         selectedSubjectFilter: selectedSubject,
         isUserFocusing: isFocusing,
@@ -99,7 +279,7 @@ export function BattlePage({
       topics,
       logs,
       analytics,
-      rivals,
+      activeRivals,
       filter,
       selectedSubject,
       isFocusing,
@@ -109,47 +289,62 @@ export function BattlePage({
     ]
   );
 
-  async function handleCreateRival(e: React.FormEvent) {
+  function openCreateModal() {
+    setDraft(createDraftFromProfile(profile, null));
+    setFormOpen(true);
+  }
+
+  function openEditModal(rival: PseudoRivalProfile) {
+    setDraft(createDraftFromProfile(profile, rival));
+    setFormOpen(true);
+  }
+
+  async function handleSaveDraft(e: React.FormEvent) {
     e.preventDefault();
-    if (!displayName.trim()) return;
-    const pDef = PRESET_DEFAULTS[preset];
-    const dDef = DIFFICULTY_DEFAULTS[difficulty];
-    await onSaveRival({
-      id: `rival_${Date.now()}`,
-      displayName: displayName.trim(),
-      nickname: nickname.trim() || 'Study Peer',
-      avatarStyle: 'VIOLET_COSMOS' as RivalAvatarStyle,
-      colorThemeIndex: 4,
-      bio: pDef.summary,
-      academicLevel: profile.academicLevel || 'HSC',
-      examYear: profile.examYear || 2027,
-      academicGroup: profile.academicGroup || 'Science',
-      subjectsCsv: subjectsCsv.trim() || 'Physics, Chemistry',
-      strongSubjectsCsv: '',
-      weakSubjectsCsv: '',
-      goalNote: goalNote.trim(),
-      preset,
-      difficulty,
-      dailyTargetMinMin: dDef.minMin,
-      dailyTargetMaxMin: dDef.maxMin,
-      weeklyTargetHours: dDef.weeklyHours,
-      preferredStudyWindow: studyWindow,
-      sessionMinMinutes: pDef.sessionMin,
-      sessionMaxMinutes: pDef.sessionMax,
-      breakMinutes: pDef.breakMin,
-      dailySessionsMin: 2,
-      dailySessionsMax: 5,
-      restDayKey: restDay,
-      consistencyPercent: dDef.consistency,
-      variabilityPercent: 20,
-      paused: false,
-      archived: false,
-      historyResetEpochMs: 0
-    });
-    setDisplayName('');
-    setNickname('');
-    setGoalNote('');
-    setShowForm(false);
+    const cleanName = draft.displayName.trim();
+    if (!cleanName) return;
+    setSaving(true);
+    try {
+      const safeMin = Math.max(30, Math.min(420, draft.dailyTargetMinMin));
+      const safeMax = Math.max(safeMin, Math.min(MAX_HEALTHY_DAILY_MINUTES, draft.dailyTargetMaxMin));
+      const safeSessMin = Math.max(20, Math.min(90, draft.sessionMinMinutes));
+      const safeSessMax = Math.max(safeSessMin, Math.min(95, draft.sessionMaxMinutes));
+      await onSaveRival({
+        id: draft.id ?? `rival_${Date.now()}`,
+        displayName: cleanName,
+        nickname: draft.nickname.trim() || 'Study Peer',
+        avatarStyle: draft.avatarStyle,
+        colorThemeIndex: draft.colorThemeIndex,
+        bio: draft.bio.trim(),
+        academicLevel: draft.academicLevel.trim() || 'HSC',
+        examYear: Math.max(2025, Math.min(2035, Number(draft.examYear) || 2027)),
+        academicGroup: draft.academicGroup.trim() || 'Science',
+        subjectsCsv: draft.subjectsCsv.trim() || 'Physics, Chemistry',
+        strongSubjectsCsv: draft.strongSubjectsCsv.trim(),
+        weakSubjectsCsv: draft.weakSubjectsCsv.trim(),
+        goalNote: draft.goalNote.trim(),
+        preset: draft.preset,
+        difficulty: draft.difficulty,
+        dailyTargetMinMin: safeMin,
+        dailyTargetMaxMin: safeMax,
+        weeklyTargetHours: Math.max(1, Math.min(56, draft.weeklyTargetHours)),
+        preferredStudyWindow: draft.preferredStudyWindow,
+        sessionMinMinutes: safeSessMin,
+        sessionMaxMinutes: safeSessMax,
+        breakMinutes: Math.max(5, Math.min(20, draft.breakMinutes)),
+        dailySessionsMin: 2,
+        dailySessionsMax: 5,
+        restDayKey: draft.restDayKey,
+        consistencyPercent: Math.max(20, Math.min(96, draft.consistencyPercent)),
+        variabilityPercent: Math.max(0, Math.min(45, draft.variabilityPercent)),
+        paused: draft.paused,
+        archived: draft.archived,
+        historyResetEpochMs: draft.historyResetEpochMs
+      });
+      setFormOpen(false);
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (
@@ -158,10 +353,10 @@ export function BattlePage({
         <div>
           <h2 className="flex items-center gap-2 text-2xl font-extrabold text-white">
             <Swords className="h-6 w-6 text-violet-400" />
-            Private Study Battle Arena
+            Private Study Reading Room &amp; Battle Arena
           </h2>
           <p className="text-sm text-nova-muted">
-            Deterministic study simulations sharing identical math with NOVA Mobile.
+            Co-study desk simulation sharing identical deterministic math with NOVA Android.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -170,11 +365,7 @@ export function BattlePage({
               <Sparkles className="h-4 w-4 text-amber-300" /> Load 3 Starter Rivals
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => setShowForm((v) => !v)}
-            className="nova-btn-primary"
-          >
+          <button type="button" onClick={openCreateModal} className="nova-btn-primary">
             <Plus className="h-4 w-4" /> Add Pseudo Rival
           </button>
         </div>
@@ -185,101 +376,416 @@ export function BattlePage({
         <Bot className="mt-0.5 h-4 w-4 shrink-0 text-violet-300" />
         <p>
           <strong>AI Simulation Notice:</strong> Competitors marked <em>AI Sim</em> are private
-          bounded study pacing simulations (capped at healthy 9h/day max with breaks &amp; rest days).
-          They are never mixed into Real User League Rankings.
+          bounded study pacing simulations (capped at healthy 9h/day max with breaks &amp; weekly
+          rest days). Never mixed into Real User League Rankings.
         </p>
       </div>
 
-      {showForm && (
-        <form onSubmit={handleCreateRival} className="nova-card space-y-4 border-violet-500/40 p-5">
-          <h3 className="text-base font-bold text-white">Create Custom Pseudo Rival</h3>
-          <div className="grid gap-3 sm:grid-cols-3">
-            <input
-              type="text"
-              value={displayName}
-              onChange={(e) => setDisplayName(e.target.value)}
-              placeholder="Display Name (e.g. Rayhan AI)"
-              className="nova-input"
-              required
-            />
-            <input
-              type="text"
-              value={nickname}
-              onChange={(e) => setNickname(e.target.value)}
-              placeholder="Nickname (e.g. Early Bird)"
-              className="nova-input"
-            />
-            <input
-              type="text"
-              value={goalNote}
-              onChange={(e) => setGoalNote(e.target.value)}
-              placeholder="Goal note (e.g. BUET Target)"
-              className="nova-input"
-            />
+      {/* Full Create/Edit Rival Form */}
+      {formOpen && (
+        <form onSubmit={handleSaveDraft} className="nova-card space-y-4 border-violet-500/50 p-5">
+          <div className="flex items-center justify-between">
+            <h3 className="text-base font-extrabold text-white">
+              {draft.id ? `Edit Pseudo Rival • ${draft.displayName}` : 'Create Custom Pseudo Rival'}
+            </h3>
+            <button
+              type="button"
+              onClick={() => setFormOpen(false)}
+              className="rounded-lg p-1.5 text-nova-muted hover:bg-nova-surfaceAlt hover:text-white"
+              aria-label="Close rival form"
+            >
+              <X className="h-4 w-4" />
+            </button>
           </div>
+
           <div className="grid gap-3 sm:grid-cols-3">
-            <select
-              value={preset}
-              onChange={(e) => {
-                const next = e.target.value as PseudoRivalPreset;
-                setPreset(next);
-                setStudyWindow(PRESET_DEFAULTS[next].window);
-                setDifficulty(PRESET_DEFAULTS[next].difficulty);
-              }}
-              className="nova-input"
-            >
-              {Object.entries(PRESET_DEFAULTS).map(([k, v]) => (
-                <option key={k} value={k}>
-                  {v.label}
-                </option>
-              ))}
-            </select>
-            <select
-              value={difficulty}
-              onChange={(e) => setDifficulty(e.target.value as RivalDifficulty)}
-              className="nova-input"
-            >
-              {Object.entries(DIFFICULTY_DEFAULTS).map(([k, v]) => (
-                <option key={k} value={k}>
-                  {v.label} ({v.minMin}–{v.maxMin}m/day)
-                </option>
-              ))}
-            </select>
-            <select
-              value={studyWindow}
-              onChange={(e) => setStudyWindow(e.target.value as RivalStudyWindow)}
-              className="nova-input"
-            >
-              {Object.entries(WINDOW_HOURS).map(([k, v]) => (
-                <option key={k} value={k}>
-                  {v.label}
-                </option>
-              ))}
-            </select>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-nova-muted">Display Name *</label>
+              <input
+                type="text"
+                value={draft.displayName}
+                onChange={(e) => setDraft({ ...draft, displayName: e.target.value.slice(0, 60) })}
+                placeholder="e.g. Rayhan AI"
+                className="nova-input"
+                required
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-nova-muted">Nickname</label>
+              <input
+                type="text"
+                value={draft.nickname}
+                onChange={(e) => setDraft({ ...draft, nickname: e.target.value.slice(0, 30) })}
+                placeholder="Early Bird"
+                className="nova-input"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-nova-muted">Target / Goal Note</label>
+              <input
+                type="text"
+                value={draft.goalNote}
+                onChange={(e) => setDraft({ ...draft, goalNote: e.target.value.slice(0, 140) })}
+                placeholder="BUET CSE Target"
+                className="nova-input"
+              />
+            </div>
           </div>
+
           <div className="grid gap-3 sm:grid-cols-3">
-            <input
-              type="text"
-              value={subjectsCsv}
-              onChange={(e) => setSubjectsCsv(e.target.value)}
-              placeholder="Subjects CSV"
-              className="nova-input sm:col-span-2"
-            />
-            <select
-              value={restDay}
-              onChange={(e) => setRestDay(e.target.value as DayOfWeekKey)}
-              className="nova-input"
-            >
-              {DAY_OF_WEEK_KEYS.map((d) => (
-                <option key={d} value={d}>
-                  Rest Day: {DAY_LABELS[d]}
-                </option>
-              ))}
-            </select>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-nova-muted">Academic Level</label>
+              <input
+                type="text"
+                value={draft.academicLevel}
+                onChange={(e) => setDraft({ ...draft, academicLevel: e.target.value.slice(0, 40) })}
+                className="nova-input"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-nova-muted">Exam Year</label>
+              <input
+                type="number"
+                min={2025}
+                max={2035}
+                value={draft.examYear}
+                onChange={(e) => setDraft({ ...draft, examYear: Number(e.target.value) || 2027 })}
+                className="nova-input"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-nova-muted">Group</label>
+              <input
+                type="text"
+                value={draft.academicGroup}
+                onChange={(e) => setDraft({ ...draft, academicGroup: e.target.value.slice(0, 40) })}
+                className="nova-input"
+              />
+            </div>
           </div>
-          <button type="submit" className="nova-btn-primary">
-            Save Pseudo Rival
-          </button>
+
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div className="sm:col-span-3">
+              <label className="mb-1 block text-xs font-semibold text-nova-muted">Subjects (comma-separated)</label>
+              <input
+                type="text"
+                value={draft.subjectsCsv}
+                onChange={(e) => setDraft({ ...draft, subjectsCsv: e.target.value.slice(0, 240) })}
+                className="nova-input"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-nova-muted">Strong Subject(s)</label>
+              <input
+                type="text"
+                value={draft.strongSubjectsCsv}
+                onChange={(e) => setDraft({ ...draft, strongSubjectsCsv: e.target.value.slice(0, 160) })}
+                className="nova-input"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-nova-muted">Weak Subject(s)</label>
+              <input
+                type="text"
+                value={draft.weakSubjectsCsv}
+                onChange={(e) => setDraft({ ...draft, weakSubjectsCsv: e.target.value.slice(0, 160) })}
+                className="nova-input"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-nova-muted">Short Bio</label>
+              <input
+                type="text"
+                value={draft.bio}
+                onChange={(e) => setDraft({ ...draft, bio: e.target.value.slice(0, 240) })}
+                className="nova-input"
+              />
+            </div>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-4">
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-nova-muted">Preset</label>
+              <select
+                value={draft.preset}
+                onChange={(e) => {
+                  const p = e.target.value as PseudoRivalPreset;
+                  const pDef = PRESET_DEFAULTS[p];
+                  const dDef = DIFFICULTY_DEFAULTS[pDef.difficulty];
+                  setDraft({
+                    ...draft,
+                    preset: p,
+                    preferredStudyWindow: pDef.window,
+                    difficulty: pDef.difficulty,
+                    sessionMinMinutes: pDef.sessionMin,
+                    sessionMaxMinutes: pDef.sessionMax,
+                    breakMinutes: pDef.breakMin,
+                    dailyTargetMinMin: dDef.minMin,
+                    dailyTargetMaxMin: dDef.maxMin,
+                    weeklyTargetHours: dDef.weeklyHours,
+                    consistencyPercent: dDef.consistency
+                  });
+                }}
+                className="nova-input"
+              >
+                {Object.entries(PRESET_DEFAULTS).map(([k, v]) => (
+                  <option key={k} value={k}>
+                    {v.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-nova-muted">Difficulty</label>
+              <select
+                value={draft.difficulty}
+                onChange={(e) => {
+                  const d = e.target.value as RivalDifficulty;
+                  const dDef = DIFFICULTY_DEFAULTS[d];
+                  setDraft({
+                    ...draft,
+                    difficulty: d,
+                    dailyTargetMinMin: dDef.minMin,
+                    dailyTargetMaxMin: dDef.maxMin,
+                    weeklyTargetHours: dDef.weeklyHours,
+                    consistencyPercent: dDef.consistency
+                  });
+                }}
+                className="nova-input"
+              >
+                {Object.entries(DIFFICULTY_DEFAULTS).map(([k, v]) => (
+                  <option key={k} value={k}>
+                    {v.label} ({v.minMin}–{v.maxMin}m)
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-nova-muted">Study Window</label>
+              <select
+                value={draft.preferredStudyWindow}
+                onChange={(e) =>
+                  setDraft({ ...draft, preferredStudyWindow: e.target.value as RivalStudyWindow })
+                }
+                className="nova-input"
+              >
+                {Object.entries(WINDOW_HOURS).map(([k, v]) => (
+                  <option key={k} value={k}>
+                    {v.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-nova-muted">Rest Day</label>
+              <select
+                value={draft.restDayKey}
+                onChange={(e) => setDraft({ ...draft, restDayKey: e.target.value as DayOfWeekKey })}
+                className="nova-input"
+              >
+                {DAY_OF_WEEK_KEYS.map((d) => (
+                  <option key={d} value={d}>
+                    {DAY_LABELS[d]}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {/* Avatar Style + Color Theme Swatches */}
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-nova-muted">Avatar Style</label>
+              <div className="flex flex-wrap gap-1.5">
+                {AVATAR_STYLES.map((av) => (
+                  <button
+                    key={av.id}
+                    type="button"
+                    onClick={() => setDraft({ ...draft, avatarStyle: av.id })}
+                    className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold ${
+                      draft.avatarStyle === av.id
+                        ? 'bg-violet-500 text-white'
+                        : 'bg-nova-surfaceAlt text-nova-muted hover:text-white'
+                    }`}
+                  >
+                    {av.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-nova-muted">
+                Desk Accent Color ({THEME_SWATCH_LABELS[draft.colorThemeIndex % 6]})
+              </label>
+              <div className="flex items-center gap-2.5">
+                {SUBJECT_COLORS.map((hex, idx) => (
+                  <button
+                    key={hex}
+                    type="button"
+                    aria-label={`Select ${THEME_SWATCH_LABELS[idx]} accent`}
+                    onClick={() => setDraft({ ...draft, colorThemeIndex: idx })}
+                    className={`h-8 w-8 rounded-full border-2 transition-transform ${
+                      draft.colorThemeIndex === idx ? 'scale-110 border-white' : 'border-transparent'
+                    }`}
+                    style={{ backgroundColor: hex }}
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Numeric Bounds Sliders */}
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <div className="flex justify-between text-xs font-semibold">
+                <span className="text-nova-muted">Daily Min Target</span>
+                <span className="text-indigo-300">{draft.dailyTargetMinMin}m</span>
+              </div>
+              <input
+                type="range"
+                min={30}
+                max={420}
+                step={15}
+                value={draft.dailyTargetMinMin}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  setDraft({
+                    ...draft,
+                    dailyTargetMinMin: val,
+                    dailyTargetMaxMin: Math.max(val, draft.dailyTargetMaxMin)
+                  });
+                }}
+                className="w-full accent-indigo-500"
+              />
+            </div>
+
+            <div>
+              <div className="flex justify-between text-xs font-semibold">
+                <span className="text-nova-muted">Daily Max Cap (&lt;= 540m / 9h)</span>
+                <span className="text-indigo-300">{draft.dailyTargetMaxMin}m</span>
+              </div>
+              <input
+                type="range"
+                min={60}
+                max={MAX_HEALTHY_DAILY_MINUTES}
+                step={15}
+                value={draft.dailyTargetMaxMin}
+                onChange={(e) => {
+                  const val = Math.max(draft.dailyTargetMinMin, Number(e.target.value));
+                  setDraft({ ...draft, dailyTargetMaxMin: val });
+                }}
+                className="w-full accent-indigo-500"
+              />
+            </div>
+
+            <div>
+              <div className="flex justify-between text-xs font-semibold">
+                <span className="text-nova-muted">Session Block Range &amp; Break</span>
+                <span className="text-indigo-300">
+                  {draft.sessionMinMinutes}–{draft.sessionMaxMinutes}m • {draft.breakMinutes}m break
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <input
+                  type="range"
+                  min={20}
+                  max={90}
+                  step={5}
+                  value={draft.sessionMinMinutes}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    setDraft({
+                      ...draft,
+                      sessionMinMinutes: v,
+                      sessionMaxMinutes: Math.max(v, draft.sessionMaxMinutes)
+                    });
+                  }}
+                  title="Min session length"
+                  className="accent-indigo-500"
+                />
+                <input
+                  type="range"
+                  min={25}
+                  max={95}
+                  step={5}
+                  value={draft.sessionMaxMinutes}
+                  onChange={(e) => {
+                    const v = Math.max(draft.sessionMinMinutes, Number(e.target.value));
+                    setDraft({ ...draft, sessionMaxMinutes: v });
+                  }}
+                  title="Max session length"
+                  className="accent-indigo-500"
+                />
+                <input
+                  type="range"
+                  min={5}
+                  max={20}
+                  step={5}
+                  value={draft.breakMinutes}
+                  onChange={(e) => setDraft({ ...draft, breakMinutes: Number(e.target.value) })}
+                  title="Break minutes"
+                  className="accent-indigo-500"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <div className="flex justify-between text-[11px] font-semibold">
+                  <span className="text-nova-muted">Weekly Hrs</span>
+                  <span className="text-indigo-300">{draft.weeklyTargetHours}h</span>
+                </div>
+                <input
+                  type="range"
+                  min={2}
+                  max={56}
+                  step={1}
+                  value={draft.weeklyTargetHours}
+                  onChange={(e) => setDraft({ ...draft, weeklyTargetHours: Number(e.target.value) })}
+                  className="w-full accent-indigo-500"
+                />
+              </div>
+              <div>
+                <div className="flex justify-between text-[11px] font-semibold">
+                  <span className="text-nova-muted">Consistency</span>
+                  <span className="text-indigo-300">{draft.consistencyPercent}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={20}
+                  max={96}
+                  step={2}
+                  value={draft.consistencyPercent}
+                  onChange={(e) => setDraft({ ...draft, consistencyPercent: Number(e.target.value) })}
+                  className="w-full accent-indigo-500"
+                />
+              </div>
+              <div>
+                <div className="flex justify-between text-[11px] font-semibold">
+                  <span className="text-nova-muted">Variability</span>
+                  <span className="text-indigo-300">{draft.variabilityPercent}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={45}
+                  step={5}
+                  value={draft.variabilityPercent}
+                  onChange={(e) => setDraft({ ...draft, variabilityPercent: Number(e.target.value) })}
+                  className="w-full accent-indigo-500"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-end gap-2">
+            <button type="button" onClick={() => setFormOpen(false)} className="nova-btn-secondary">
+              Cancel
+            </button>
+            <button type="submit" disabled={saving || !draft.displayName.trim()} className="nova-btn-primary">
+              {saving ? 'Saving...' : draft.id ? 'Save Changes' : 'Create Pseudo Rival'}
+            </button>
+          </div>
         </form>
       )}
 
@@ -301,111 +807,203 @@ export function BattlePage({
             </button>
           ))}
         </div>
-        {filter === 'BY_SUBJECT' && (
-          <input
-            type="text"
-            value={selectedSubject}
-            onChange={(e) => setSelectedSubject(e.target.value)}
-            placeholder="Filter subject name..."
-            className="nova-input max-w-xs"
-          />
-        )}
+        <div className="flex items-center gap-2">
+          {archivedRivals.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowArchived((v) => !v)}
+              className="rounded-xl border border-nova-border px-3 py-2 text-xs font-semibold text-nova-muted hover:text-white"
+            >
+              {showArchived ? 'Hide' : 'Show'} Archived ({archivedRivals.length})
+            </button>
+          )}
+          {filter === 'BY_SUBJECT' && (
+            <input
+              type="text"
+              value={selectedSubject}
+              onChange={(e) => setSelectedSubject(e.target.value)}
+              placeholder="Filter subject name..."
+              className="nova-input max-w-xs"
+            />
+          )}
+        </div>
       </div>
 
-      {/* Live Standings */}
+      {/* Live Reading Room Desk Cards */}
       <div className="space-y-3">
         {participants.map((p) => {
           const rivalModel = p.isPseudoRival ? rivals.find((r) => r.id === p.id) : undefined;
+          const isStudying = p.status === 'STUDYING';
+          const blockPct = Math.min(
+            100,
+            Math.round((p.sessionElapsedMin / Math.max(1, p.sessionTargetMin)) * 100)
+          );
           return (
             <div
               key={p.id}
-              className={`nova-card flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between ${
-                p.isCurrentUser ? 'border-emerald-500/50 bg-emerald-500/5' : ''
+              className={`nova-card relative overflow-hidden p-4 ${
+                p.isCurrentUser
+                  ? 'border-emerald-500/60 bg-emerald-500/5'
+                  : isStudying
+                  ? 'border-amber-400/50'
+                  : ''
               }`}
             >
-              <div className="flex items-center gap-4">
-                <div
-                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-sm font-black ${
-                    p.rank === 1
-                      ? 'bg-amber-500/20 text-amber-300'
-                      : 'bg-nova-surfaceAlt text-slate-200'
-                  }`}
-                >
-                  #{p.rank}
-                </div>
-                <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-bold text-white">{p.displayName}</span>
-                    <span
-                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                        p.isPseudoRival
-                          ? 'bg-violet-500/20 text-violet-200'
-                          : 'bg-emerald-500/20 text-emerald-200'
-                      }`}
-                    >
-                      {p.isPseudoRival ? 'AI Sim' : 'Real You'}
-                    </span>
-                    <span
-                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                        p.status === 'STUDYING'
-                          ? 'bg-sky-500/20 text-sky-200'
-                          : p.status === 'ON_BREAK'
-                          ? 'bg-amber-500/20 text-amber-200'
-                          : 'bg-slate-700 text-slate-300'
-                      }`}
-                    >
-                      {p.status.replace('_', ' ')}
-                    </span>
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex items-center gap-3.5">
+                  <div
+                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-sm font-black ${
+                      p.rank === 1
+                        ? 'bg-amber-500/20 text-amber-300'
+                        : 'bg-nova-surfaceAlt text-slate-200'
+                    }`}
+                  >
+                    #{p.rank}
                   </div>
-                  <p className="mt-0.5 text-xs text-nova-muted">
-                    {p.activeSubject} • {p.sessionElapsedMin}/{p.sessionTargetMin}m block •{' '}
-                    {p.streakDays}d streak
-                  </p>
+                  <RivalAvatarBadge
+                    style={p.avatarStyle}
+                    themeIndex={p.colorThemeIndex}
+                    status={p.status}
+                  />
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-white">{p.displayName}</span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          p.isPseudoRival
+                            ? 'bg-violet-500/20 text-violet-200'
+                            : 'bg-emerald-500/20 text-emerald-200'
+                        }`}
+                      >
+                        {p.isPseudoRival ? 'AI Sim' : 'Real You'}
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                          isStudying
+                            ? 'bg-amber-500/20 text-amber-200'
+                            : p.status === 'ON_BREAK'
+                            ? 'bg-sky-500/20 text-sky-200'
+                            : 'bg-slate-700 text-slate-300'
+                        }`}
+                      >
+                        <Lightbulb className="h-3 w-3" />
+                        {p.status.replace('_', ' ')}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-xs text-nova-muted">
+                      {p.activeSubject} • {p.sessionElapsedMin}/{p.sessionTargetMin}m block •{' '}
+                      {p.streakDays}d streak
+                      {rivalModel?.goalNote ? ` • ${rivalModel.goalNote}` : ''}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-4 sm:justify-end">
+                  <div className="text-right">
+                    <p className="text-base font-extrabold text-white">
+                      {formatMinutesCompact(p.periodStudiedMinutes)}
+                    </p>
+                    <p className="text-xs font-semibold text-indigo-300">{p.scorePoints} pts</p>
+                  </div>
+                  {rivalModel && (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        title="Edit Rival"
+                        onClick={() => openEditModal(rivalModel)}
+                        className="rounded-lg p-2 text-nova-muted hover:bg-nova-surfaceAlt hover:text-sky-300"
+                      >
+                        <Pencil className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        title={rivalModel.paused ? 'Resume' : 'Pause'}
+                        onClick={() => onSaveRival({ ...rivalModel, paused: !rivalModel.paused })}
+                        className="rounded-lg p-2 text-nova-muted hover:bg-nova-surfaceAlt hover:text-white"
+                      >
+                        {rivalModel.paused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
+                      </button>
+                      <button
+                        type="button"
+                        title="Reset Simulation History"
+                        onClick={() =>
+                          onSaveRival({ ...rivalModel, historyResetEpochMs: Date.now() })
+                        }
+                        className="rounded-lg p-2 text-nova-muted hover:bg-nova-surfaceAlt hover:text-white"
+                      >
+                        <RotateCcw className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Archive Rival"
+                        onClick={() => onSaveRival({ ...rivalModel, archived: true })}
+                        className="rounded-lg p-2 text-nova-muted hover:bg-nova-surfaceAlt hover:text-amber-300"
+                      >
+                        <Archive className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Delete Rival"
+                        onClick={() => onDeleteRival(rivalModel.id)}
+                        className="rounded-lg p-2 text-nova-muted hover:bg-rose-500/15 hover:text-rose-300"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
 
-              <div className="flex items-center justify-between gap-4 sm:justify-end">
-                <div className="text-right">
-                  <p className="text-base font-extrabold text-white">
-                    {formatMinutesCompact(p.periodStudiedMinutes)}
-                  </p>
-                  <p className="text-xs font-semibold text-indigo-300">{p.scorePoints} pts</p>
-                </div>
-                {rivalModel && (
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      title={rivalModel.paused ? 'Resume' : 'Pause'}
-                      onClick={() => onSaveRival({ ...rivalModel, paused: !rivalModel.paused })}
-                      className="rounded-lg p-2 text-nova-muted hover:bg-nova-surfaceAlt hover:text-white"
-                    >
-                      {rivalModel.paused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
-                    </button>
-                    <button
-                      type="button"
-                      title="Reset Simulation History"
-                      onClick={() =>
-                        onSaveRival({ ...rivalModel, historyResetEpochMs: Date.now() })
-                      }
-                      className="rounded-lg p-2 text-nova-muted hover:bg-nova-surfaceAlt hover:text-white"
-                    >
-                      <RotateCcw className="h-4 w-4" />
-                    </button>
-                    <button
-                      type="button"
-                      title="Delete Rival"
-                      onClick={() => onDeleteRival(rivalModel.id)}
-                      className="rounded-lg p-2 text-nova-muted hover:bg-rose-500/15 hover:text-rose-300"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </div>
-                )}
+              {/* Block Progress Strip */}
+              <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-nova-bg">
+                <div
+                  className={`h-full rounded-full transition-all ${
+                    p.isCurrentUser ? 'bg-emerald-400' : isStudying ? 'bg-amber-400' : 'bg-sky-400'
+                  }`}
+                  style={{ width: `${blockPct}%` }}
+                />
               </div>
             </div>
           );
         })}
       </div>
+
+      {/* Archived Rivals Section */}
+      {showArchived && archivedRivals.length > 0 && (
+        <div className="nova-card space-y-3 p-4">
+          <h3 className="text-sm font-bold text-nova-muted">Archived Pseudo Rivals</h3>
+          {archivedRivals.map((r) => (
+            <div
+              key={r.id}
+              className="flex items-center justify-between rounded-xl bg-nova-surfaceAlt px-3.5 py-2.5 text-sm"
+            >
+              <div>
+                <span className="font-semibold text-slate-200">{r.displayName}</span>
+                <span className="ml-2 text-xs text-nova-muted">
+                  ({r.difficulty} • {r.subjectsCsv})
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onSaveRival({ ...r, archived: false })}
+                  className="inline-flex items-center gap-1 rounded-lg bg-indigo-500/20 px-2.5 py-1 text-xs font-bold text-indigo-200 hover:bg-indigo-500/30"
+                >
+                  <ArchiveRestore className="h-3.5 w-3.5" /> Restore
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDeleteRival(r.id)}
+                  className="rounded-lg p-1.5 text-nova-muted hover:text-rose-300"
+                  title="Delete permanently"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

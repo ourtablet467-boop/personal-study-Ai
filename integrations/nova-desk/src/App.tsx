@@ -661,11 +661,13 @@ export function App() {
   }
 
   const mascotMood: CompanionMood = localFocus
-    ? 'FOCUSED'
+    ? 'STUDYING'
     : analytics.todayVerifiedMinutes >= profile.dailyTargetMinutes
     ? 'CELEBRATING'
     : analytics.consecutiveMissedTargetDays >= 2
     ? 'WORRIED'
+    : analytics.todayVerifiedMinutes > 0
+    ? 'HAPPY'
     : 'MOTIVATING';
 
   const statusNote = localFocus

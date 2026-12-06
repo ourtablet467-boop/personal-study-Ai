@@ -1,0 +1,115 @@
+name: NOVA Verification CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  android-verify:
+    name: Android Unit & Debug APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Run JVM & Robolectric tests + Debug APK
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest :app:assembleDebug
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: nova-android-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+
+  nova-desk-verify:
+    name: NOVA Desk PWA Test & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install, Test, & Build NOVA Desk
+        run: |
+          npm --prefix integrations/nova-desk ci
+          npm --prefix integrations/nova-desk test
+          npm --prefix integrations/nova-desk run build
+
+  chrome-extension-verify:
+    name: Chrome Extension MV3 & Bridge Manifest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Run Extension Tests, Syntax & JSON Checks
+        run: |
+          node --test integrations/chrome-extension/tests/extension.test.mjs
+          node --check integrations/chrome-extension/core_logic.js
+          node --check integrations/chrome-extension/background.js
+          node --check integrations/chrome-extension/popup.js
+          node --check integrations/chrome-extension/options.js
+          node -e 'JSON.parse(require("fs").readFileSync("integrations/chrome-extension/manifest.json", "utf8"))'
+          node -e 'JSON.parse(require("fs").readFileSync("integrations/windows-agent/com.nova.local_bridge.json", "utf8"))'
+
+  firestore-rules-verify:
+    name: Firestore Rules Emulator Suite (demo-no-project)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Run Firestore Emulator Tests (Zero Production Credentials)
+        run: |
+          npm install --no-save firebase-tools @firebase/rules-unit-testing
+          npx firebase emulators:exec --only firestore --project demo-no-project "node --test firestore.test.js"
+
+  windows-companion-verify:
+    name: Windows Companion Python Suite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Compile Check & Unit Tests
+        run: |
+          python3 -m py_compile integrations/windows-agent/*.py
+          python3 -m unittest discover -s integrations/windows-agent/tests -p "test_*.py" -v
+
+  windows-companion-build:
+    name: Windows Companion PyInstaller EXE Package
+    runs-on: windows-latest
+    needs: windows-companion-verify
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install Dependencies & Build Standalone EXEs
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyinstaller -r integrations/windows-agent/requirements.txt
+          powershell -ExecutionPolicy Bypass -File .\integrations\windows-agent\build_windows_release.ps1
+      - name: Upload Windows Companion Release Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: nova-windows-companion-win64
+          path: |
+            integrations/windows-agent/dist/nova_windows_agent.exe
+            integrations/windows-agent/dist/nova_native_host.exe
+            integrations/windows-agent/dist/SHA256SUMS.txt

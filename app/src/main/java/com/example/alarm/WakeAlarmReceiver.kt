@@ -97,7 +97,6 @@ class WakeAlarmReceiver : BroadcastReceiver() {
 
             if (!isSnooze) {
                 store.setSnoozeCount(current.alarmId, 0)
-                WakeLightRoutineStore(context).clear()
             }
             val updated = store.advanceRotation(current.alarmId)
 
@@ -117,6 +116,42 @@ class WakeAlarmReceiver : BroadcastReceiver() {
 
             val triggerEpochMs = System.currentTimeMillis()
             val msgItem = WakeAlarmMessages.resolveAlarmMessageOffline(updated)
+
+            // Simultaneous alarm occurrence policy: never overwrite an active different wake routine!
+            val routineStore = WakeLightRoutineStore(context)
+            val existingRoutine = routineStore.loadActive()
+            val activeOwnerId = WakeRoutineForegroundService.liveSnapshot.value?.alarmId
+                ?: existingRoutine?.alarmId
+            val hasRunningRoutine = existingRoutine != null &&
+                !existingRoutine.completed &&
+                existingRoutine.protocolState != WakeProtocolState.EMERGENCY_OVERRIDE &&
+                existingRoutine.protocolState != WakeProtocolState.IDLE
+            if (hasRunningRoutine && !activeOwnerId.isNullOrBlank() && activeOwnerId != updated.alarmId) {
+                val queued = WakeOccurrenceQueueStore(context).enqueue(
+                    QueuedWakeOccurrence(
+                        alarmId = updated.alarmId,
+                        label = updated.label,
+                        triggerEpochMs = triggerEpochMs,
+                        isSnooze = isSnooze,
+                        messageText = msgItem.text,
+                        messageStyle = msgItem.style.label
+                    )
+                )
+                WakeRoutineForegroundService.refreshQueuedOccurrences(context, queued)
+                postQueuedAlarmNotification(context, updated, activeOwnerId, msgItem.text)
+                return
+            }
+
+            // Persist active alarm occurrence immediately so OS START_STICKY recovery never falls back to "primary"
+            routineStore.save(
+                LightRoutinePersistedState(
+                    alarmId = updated.alarmId,
+                    triggerEpochMs = triggerEpochMs,
+                    confirmedElapsedMs = 0L,
+                    protocolState = WakeProtocolState.RINGING
+                )
+            )
+            WakeAlarmScheduler.dismissQueuedNotification(context, updated.alarmId)
 
             WakeAlarmPlaybackController.onAlarmTriggered(
                 context = context,
@@ -198,6 +233,44 @@ class WakeAlarmReceiver : BroadcastReceiver() {
             if (wakeLock?.isHeld == true) {
                 wakeLock.release()
             }
+        }
+    }
+
+    private fun postQueuedAlarmNotification(
+        context: Context,
+        queuedConfig: WakeAlarmConfig,
+        activeOwnerAlarmId: String,
+        messageText: String
+    ) {
+        if (!hasPostNotificationPermission(context)) return
+        ensureChannel(context)
+        val openPi = PendingIntent.getActivity(
+            context,
+            WakeAlarmScheduler.requestCodeForShow(queuedConfig.alarmId),
+            WakeAlarmActivity.createLaunchIntent(
+                context = context,
+                alarmId = activeOwnerAlarmId,
+                isPreview = false
+            ),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notif = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("Queued Alarm • ${queuedConfig.label} (${queuedConfig.formattedTime()})")
+            .setContentText("Another NOVA wake routine is active — queued cleanly without overlapping audio. $messageText")
+            .setStyle(
+                NotificationCompat.BigTextStyle().bigText(
+                    "\"${queuedConfig.label}\" fired while an active wake routine ($activeOwnerAlarmId) is already running. Audio was preserved and this alarm was queued."
+                )
+            )
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setAutoCancel(true)
+            .setContentIntent(openPi)
+            .build()
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        runCatching {
+            nm.notify(WakeAlarmScheduler.notificationIdForAlarm(queuedConfig.alarmId), notif)
         }
     }
 }

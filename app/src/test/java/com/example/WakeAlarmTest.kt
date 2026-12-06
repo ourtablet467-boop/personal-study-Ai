@@ -10,6 +10,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.example.alarm.LightConfirmationTracker
 import com.example.alarm.LightRoutinePersistedState
+import com.example.alarm.QueuedWakeOccurrence
 import com.example.alarm.WakeAlarmAudioStateMachine
 import com.example.alarm.WakeAlarmConfig
 import com.example.alarm.WakeAlarmConfigStore
@@ -19,7 +20,9 @@ import com.example.alarm.WakeAlarmScreen
 import com.example.alarm.WakeAudioPhase
 import com.example.alarm.WakeLightRoutineStore
 import com.example.alarm.WakeMessageStyle
+import com.example.alarm.WakeOccurrenceQueueStore
 import com.example.alarm.WakeProtocolState
+import com.example.alarm.WakeRoutineForegroundService
 import com.example.model.AppLanguage
 import com.example.model.DayOfWeekKey
 import com.example.ui.screens.WakeAlarmSettingsCard
@@ -443,5 +446,74 @@ class WakeAlarmTest {
         val fsIntent = WakeAlarmScheduler.createFullScreenIntentSettingsIntent(context)
         assertTrue(fsIntent != null)
         WakeAlarmScheduler.canUseFullScreenIntent(context)
+    }
+
+    @Test
+    fun `default wake policy disables snooze by default while remaining configurable and null-intent FGS restores persisted alarm`() {
+        val defaultConfig = WakeAlarmConfig()
+        assertEquals(0, defaultConfig.maxSnoozes)
+        assertEquals(25, defaultConfig.lightRoutineMinutes)
+
+        // OS START_STICKY process restart (intent == null) restores persisted afternoon light routine cleanly
+        val persistedLight = LightRoutinePersistedState(
+            alarmId = "alarm_afternoon",
+            triggerEpochMs = 1_765_555_000_000L,
+            confirmedElapsedMs = 600_000L,
+            protocolState = WakeProtocolState.LIGHT_ROUTINE_ACTIVE
+        )
+        val restored = WakeRoutineForegroundService.resolveCommandParameters(
+            intentAction = null,
+            intentAlarmId = null,
+            intentTriggerEpochMs = 0L,
+            persisted = persistedLight
+        )
+        assertFalse(restored.shouldStopImmediately)
+        assertEquals("alarm_afternoon", restored.alarmId)
+        assertEquals(1_765_555_000_000L, restored.triggerEpochMs)
+        assertEquals(WakeRoutineForegroundService.ACTION_START_LIGHT_ROUTINE, restored.action)
+
+        // Completed/absent persisted state stops cleanly instead of falsely restarting primary alarm
+        val emptyRecovery = WakeRoutineForegroundService.resolveCommandParameters(
+            intentAction = null,
+            intentAlarmId = null,
+            intentTriggerEpochMs = 0L,
+            persisted = null
+        )
+        assertTrue(emptyRecovery.shouldStopImmediately)
+        assertEquals(WakeRoutineForegroundService.ACTION_STOP_ROUTINE, emptyRecovery.action)
+    }
+
+    @Test
+    fun `simultaneous occurrence queue and per-alarm notification IDs preserve active routine without collision`() {
+        val context = RuntimeEnvironment.getApplication()
+        val qStore = WakeOccurrenceQueueStore(context)
+        qStore.clearAll()
+
+        val idA = WakeAlarmScheduler.notificationIdForAlarm("primary")
+        val idB = WakeAlarmScheduler.notificationIdForAlarm("alarm_afternoon")
+        assertNotEquals(idA, idB)
+
+        qStore.enqueue(
+            QueuedWakeOccurrence(
+                alarmId = "alarm_afternoon",
+                label = "Afternoon Prep",
+                triggerEpochMs = 2_000L,
+                messageText = "Time for Physics"
+            )
+        )
+        qStore.enqueue(
+            QueuedWakeOccurrence(
+                alarmId = "alarm_afternoon",
+                label = "Afternoon Prep Updated",
+                triggerEpochMs = 3_000L,
+                messageText = "Updated"
+            )
+        )
+        val list = qStore.loadQueued()
+        assertEquals(1, list.size)
+        assertEquals("Afternoon Prep Updated", list.first().label)
+        val popped = qStore.popNext()
+        assertEquals("alarm_afternoon", popped?.alarmId)
+        assertTrue(qStore.loadQueued().isEmpty())
     }
 }

@@ -156,6 +156,8 @@ class WakeAlarmActivity : ComponentActivity() {
         setContent {
             val isBangla = config.language == AppLanguage.BN
             val serviceSnap by WakeRoutineForegroundService.liveSnapshot.collectAsStateWithLifecycle()
+            val fgsError by WakeRoutineForegroundService.fgsStartError.collectAsStateWithLifecycle()
+            val queuedAlarms by WakeRoutineForegroundService.queuedOccurrences.collectAsStateWithLifecycle()
             SproutTheme(darkTheme = true, isBangla = isBangla) {
                 WakeAlarmScreen(
                     config = config,
@@ -168,6 +170,8 @@ class WakeAlarmActivity : ComponentActivity() {
                     hasLightSensor = hasLightSensor,
                     routineStore = routineStore,
                     externalSnapshot = if (isPreview) null else serviceSnap,
+                    fgsErrorBanner = if (isPreview) null else fgsError,
+                    queuedCount = if (isPreview) 0 else queuedAlarms.size,
                     onStartLightRoutineService = {
                         if (!isPreview) {
                             WakeRoutineForegroundService.startLightRoutine(this, config.alarmId, triggerEpochMs)
@@ -313,6 +317,8 @@ fun WakeAlarmScreen(
     hasLightSensor: Boolean,
     routineStore: WakeLightRoutineStore? = null,
     externalSnapshot: LightRoutineSnapshot? = null,
+    fgsErrorBanner: String? = null,
+    queuedCount: Int = 0,
     onStartLightRoutineService: () -> Unit = {},
     onManualConfirmService: () -> Unit = {},
     onSilenceToggle: (silenced: Boolean) -> Unit,
@@ -515,6 +521,42 @@ fun WakeAlarmScreen(
                         fontWeight = FontWeight.ExtraBold,
                         color = primaryInk,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
+            if (!fgsErrorBanner.isNullOrBlank()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().testTag("wake_fgs_error_banner"),
+                    shape = RoundedCornerShape(14.dp),
+                    color = coralSoftBg,
+                    border = BorderStroke(1.dp, coralInk)
+                ) {
+                    Text(
+                        text = fgsErrorBanner,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = coralInk,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+
+            if (queuedCount > 0) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().testTag("wake_queued_count_banner"),
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFF1F3547),
+                    border = BorderStroke(1.dp, skyHi)
+                ) {
+                    Text(
+                        text = if (isBangla) {
+                            "$queuedCount টি পরবর্তী অ্যালার্ম অপেক্ষমাণ আছে (অডিও ওভারল্যাপ ছাড়াই সংরক্ষিত)।"
+                        } else {
+                            "$queuedCount simultaneous alarm queued cleanly without overlapping this routine's audio."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = primaryInk,
+                        modifier = Modifier.padding(12.dp)
                     )
                 }
             }

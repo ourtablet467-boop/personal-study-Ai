@@ -49,11 +49,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.alarm.WakeAlarmActivity
 import com.example.alarm.WakeAlarmConfig
 import com.example.alarm.WakeAlarmMessages
 import com.example.alarm.WakeAlarmScheduler
 import com.example.alarm.WakeLightSensorReader
+import com.example.alarm.WakeRoutineForegroundService
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SproutCard
 import com.example.ui.theme.novaColors
@@ -85,8 +87,11 @@ fun WakeAlarmSettingsCard(
     val canFullScreen = WakeAlarmScheduler.canUseFullScreenIntent(context)
     val ignoringBattery = WakeAlarmScheduler.isIgnoringBatteryOptimizations(context)
     val hasLightSensor = remember(context) { WakeLightSensorReader.hasAmbientLightSensor(context) }
+    val fgsError by WakeRoutineForegroundService.fgsStartError.collectAsStateWithLifecycle()
+    val queuedAlarms by WakeRoutineForegroundService.queuedOccurrences.collectAsStateWithLifecycle()
 
     LaunchedEffect(showDiagnostics, hasLightSensor) {
+        WakeRoutineForegroundService.refreshQueuedOccurrences(context)
         if (showDiagnostics && hasLightSensor) {
             WakeLightSensorReader.observeLux(context).collect { lux ->
                 liveLux = lux
@@ -306,6 +311,26 @@ fun WakeAlarmSettingsCard(
                             }
                         }
                     )
+                    if (!fgsError.isNullOrBlank()) {
+                        DiagnosticRow(
+                            icon = Icons.Rounded.WarningAmber,
+                            title = "Foreground Wake Service Issue",
+                            statusText = fgsError ?: "",
+                            ok = false,
+                            actionLabel = "Clear",
+                            onAction = { WakeRoutineForegroundService.clearFgsError() }
+                        )
+                    }
+                    if (queuedAlarms.isNotEmpty()) {
+                        DiagnosticRow(
+                            icon = Icons.Rounded.NotificationsActive,
+                            title = "Queued Simultaneous Alarms (${queuedAlarms.size})",
+                            statusText = queuedAlarms.joinToString(", ") { it.label },
+                            ok = true,
+                            actionLabel = "Clear Queue",
+                            onAction = { WakeRoutineForegroundService.clearQueuedOccurrences(context) }
+                        )
+                    }
                 }
             }
         }

@@ -9,11 +9,12 @@ and optionally shows system tray controls + reversible Focus Shield warnings.
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 from pathlib import Path
 import sys
 import threading
-import time
-from typing import Dict
+import traceback
+from typing import Dict, Optional
 
 from config_schema import (
     AGENT_VERSION,
@@ -29,6 +30,25 @@ from tray_ui import TrayController
 from win32_monitor import ActivityMonitor
 
 
+def log_companion_message(data_dir: Path, message: str) -> None:
+    """Writes diagnostics strictly to companion.log and stderr (NEVER stdout)."""
+    ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    line = f"[{ts}] {message.rstrip()}"
+    try:
+        log_dir = data_dir / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        with (log_dir / "companion.log").open("a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except Exception:
+        pass
+    if sys.stderr is not None:
+        try:
+            sys.stderr.write(line + "\n")
+            sys.stderr.flush()
+        except Exception:
+            pass
+
+
 def run_daemon(
     cfg: Dict,
     store: QueueStore,
@@ -36,12 +56,15 @@ def run_daemon(
     with_tray: bool = True,
     with_overlay: bool = True,
     once: bool = False,
+    data_dir: Optional[Path] = None,
 ) -> int:
     stop_event = threading.Event()
+    resolved_dir = data_dir or Path(cfg.get("data_dir") or default_data_dir())
     overlay = ShieldOverlayController(enable_gui=with_overlay)
     tray = TrayController(
         store=store,
         desk_url=cfg.get("desk_url", "http://localhost:5173"),
+        data_dir=resolved_dir,
         on_quit=stop_event.set,
     )
     if with_tray and not once:
@@ -56,7 +79,7 @@ def run_daemon(
     )
 
     poll_sec = int(cfg["poll_interval_seconds"])
-    print(f"NOVA Windows Companion v{AGENT_VERSION} active (device={cfg['device_id']}).")
+    log_companion_message(resolved_dir, f"NOVA Windows Companion v{AGENT_VERSION} active (device={cfg['device_id']}).")
 
     try:
         while not stop_event.is_set():
@@ -73,6 +96,9 @@ def run_daemon(
             stop_event.wait(timeout=poll_sec)
     except KeyboardInterrupt:
         pass
+    except Exception as err:
+        log_companion_message(resolved_dir, f"Daemon loop error: {err}\n{traceback.format_exc()}")
+        return 1
     finally:
         overlay.disarm()
         tray.quit()
@@ -100,15 +126,27 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.native_host:
         try:
+            if sys.platform == "win32":
+                try:
+                    import msvcrt  # type: ignore
+                    import os
+
+                    for stream in (sys.stdin, sys.stdout):
+                        try:
+                            msvcrt.setmode(stream.fileno(), os.O_BINARY)
+                        except Exception:
+                            pass
+                except Exception:
+                    pass
             run_native_host_stdio(store, cfg)
         finally:
             store.close()
         return 0
 
     if sys.platform != "win32" and not args.once:
-        print(
-            "NOVA Windows Companion Win32 foreground telemetry requires Windows. "
-            "Use --native-host or run tests via python3 -m unittest."
+        log_companion_message(
+            data_dir,
+            "Win32 foreground telemetry requires Windows. Use --native-host or run tests via python3 -m unittest.",
         )
         store.close()
         return 0
@@ -119,6 +157,7 @@ def main(argv: list[str] | None = None) -> int:
         with_tray=not args.headless,
         with_overlay=not args.headless,
         once=args.once,
+        data_dir=data_dir,
     )
 
 

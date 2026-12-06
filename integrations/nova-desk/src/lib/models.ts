@@ -1,13 +1,18 @@
 export type CompanionMood =
   | 'IDLE'
   | 'HAPPY'
+  | 'CURIOUS'
   | 'THINKING'
+  | 'STUDYING'
   | 'FOCUSED'
   | 'DISAPPOINTED'
+  | 'SIDE_EYE'
+  | 'FRUSTRATED'
   | 'SLEEPING'
   | 'CELEBRATING'
   | 'WORRIED'
-  | 'MOTIVATING';
+  | 'MOTIVATING'
+  | 'RECOVERING';
 
 export type PersonalityIntensity = 'GENTLE' | 'PLAYFUL' | 'STRICT';
 export type NotificationIntensity = 'LIGHT' | 'BALANCED' | 'FIRM';

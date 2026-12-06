@@ -44,6 +44,9 @@ object WakeAlarmScheduler {
     fun requestCodeForShow(alarmId: String): Int =
         REQ_SHOW_BASE + (alarmId.hashCode().absoluteValue % 19_000)
 
+    fun notificationIdForAlarm(alarmId: String): Int =
+        7950 + (alarmId.hashCode().absoluteValue % 1_000)
+
     fun canScheduleExactAlarms(context: Context): Boolean {
         val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return false
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -291,11 +294,19 @@ object WakeAlarmScheduler {
         val ids = (alarms.map { it.alarmId } + "primary").distinct()
         ids.forEach { cancelAlarm(context, it) }
         dismissActiveNotification(context)
+        val qStore = WakeOccurrenceQueueStore(context)
+        qStore.loadQueued().forEach { dismissQueuedNotification(context, it.alarmId) }
+        qStore.clearAll()
     }
 
     fun dismissActiveNotification(context: Context) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         nm.cancel(WakeAlarmReceiver.NOTIF_ID)
+    }
+
+    fun dismissQueuedNotification(context: Context, alarmId: String) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        nm.cancel(notificationIdForAlarm(alarmId))
     }
 
     private fun alarmPendingIntent(

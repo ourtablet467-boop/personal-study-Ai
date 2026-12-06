@@ -407,7 +407,7 @@ class WakeAlarmConfigStore(private val context: Context) {
             studyMusicName = obj.optString("studyMusicName", ""),
             musicVolumePercent = obj.optInt("musicVolumePercent", 28),
             snoozeMinutes = obj.optInt("snoozeMinutes", 5),
-            maxSnoozes = obj.optInt("maxSnoozes", 3),
+            maxSnoozes = obj.optInt("maxSnoozes", 0),
             primaryDeviceId = obj.optString("primaryDeviceId", ""),
             customMessage = obj.optString("customMessage", ""),
             favoriteMessageIds = favs,

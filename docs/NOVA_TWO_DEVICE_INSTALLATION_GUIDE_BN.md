@@ -76,14 +76,13 @@ Android 11-এ বিশেষ করে ট্যাবলেটের ব্�
    ```
    > **চাইলে Windows চালু হওয়ার সাথে সাথে স্বয়ংক্রিয়ভাবে চালানোর জন্য:** কমান্ডের শেষে `-EnableAutoStart` যোগ করতে পারেন (না দিলে শুধু আপনি ম্যানুয়ালি চালালেই চলবে)।
 3. এই স্ক্রিপ্ট কী করে?
-   - `%LOCALAPPDATA%\NOVA\` ফোল্ডারে কনফিগ (`config.json`), ব্রিজ লঞ্চার (`nova_native_host.bat`) এবং `com.nova.local_bridge.json` তৈরি করে।
-   - Windows Registry (`HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.nova.local_bridge` এবং Edge-এর একই কী) রেজিস্টার করে।
+   - `%LOCALAPPDATA%\NOVA\` ফোল্ডারে কনফিগ (`config.json`), স্ট্যান্ডঅ্যালোন ব্রিজ (`nova_native_host.exe`, কোনো `.cmd`/`.bat` র‍্যাপার ছাড়াই) এবং `com.nova.local_bridge.json` ইনস্টল করে।
+   - Windows Registry (`HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.nova.local_bridge` এবং `HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\com.nova.local_bridge`) রেজিস্টার করে ও আগে থাকা `nova_companion.db` অক্ষত রাখে।
 
-4. এখন **NOVA Windows Companion** চালু করুন:
+4. এখন **NOVA Windows Companion** চালু করুন (`.\build_windows_release.ps1` দিয়ে তৈরি EXE বা Python দিয়ে):
    ```powershell
-   python C:\NOVA\personal-study-Ai\integrations\windows-agent\nova_windows_agent.py
+   & "$env:LOCALAPPDATA\NOVA\nova_windows_agent.exe"
    ```
-   *(চাইলে `pyinstaller nova_windows_agent.spec` দিয়ে একক `.exe` বানিয়ে নিতে পারেন।)*
 5. Chrome Extension-এর **Options** পেজে গিয়ে **"Refresh Bridge Status"** বাটনে ক্লিক করলে **"Windows Bridge Connected"** সবুজ ব্যাজ এবং Queue সংখ্যা দেখতে পাবেন।
 
 ---
@@ -122,4 +121,4 @@ Android 11-এ বিশেষ করে ট্যাবলেটের ব্�
   cd C:\NOVA\personal-study-Ai\integrations\windows-agent
   powershell -ExecutionPolicy Bypass -File .\uninstall_nova_companion.ps1
   ```
-  *(চাইলে শেষে `-DeleteData` দিলে `%LOCALAPPDATA%\NOVA` ও SQLite ডাটাও মুছে যাবে।)*
+  *(চাইলে শেষে `-PurgeData` দিলে `%LOCALAPPDATA%\NOVA` ও SQLite ডাটাও মুছে যাবে; না দিলে আপনার ইতিহাস অক্ষত থাকবে।)*

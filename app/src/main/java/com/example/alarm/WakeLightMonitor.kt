@@ -296,6 +296,89 @@ class WakeLightRoutineStore(context: Context) {
     }
 }
 
+data class QueuedWakeOccurrence(
+    val alarmId: String,
+    val label: String,
+    val triggerEpochMs: Long,
+    val isSnooze: Boolean = false,
+    val messageText: String = "",
+    val messageStyle: String = ""
+)
+
+/**
+ * Durable FIFO queue for alarms that fire while another wake routine already owns audio/light monitoring.
+ */
+class WakeOccurrenceQueueStore(context: Context) {
+    private val prefs = context.applicationContext.getSharedPreferences("nova_wake_light_routine", Context.MODE_PRIVATE)
+    private val lock = Any()
+
+    fun loadQueued(): List<QueuedWakeOccurrence> = synchronized(lock) {
+        val raw = prefs.getString("queued_occurrences_json", null) ?: return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("alarmId", "").trim()
+                    if (id.isNotBlank()) {
+                        add(
+                            QueuedWakeOccurrence(
+                                alarmId = id,
+                                label = obj.optString("label", "Study Alarm"),
+                                triggerEpochMs = obj.optLong("triggerEpochMs", 0L),
+                                isSnooze = obj.optBoolean("isSnooze", false),
+                                messageText = obj.optString("messageText", ""),
+                                messageStyle = obj.optString("messageStyle", "")
+                            )
+                        )
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun enqueue(item: QueuedWakeOccurrence): List<QueuedWakeOccurrence> = synchronized(lock) {
+        if (item.alarmId.isBlank()) return loadQueued()
+        val next = loadQueued().filterNot { it.alarmId == item.alarmId } + item
+        persistLocked(next)
+        next
+    }
+
+    fun popNext(): QueuedWakeOccurrence? = synchronized(lock) {
+        val current = loadQueued()
+        val head = current.firstOrNull() ?: return null
+        persistLocked(current.drop(1))
+        head
+    }
+
+    fun remove(alarmId: String): List<QueuedWakeOccurrence> = synchronized(lock) {
+        val next = loadQueued().filterNot { it.alarmId == alarmId }
+        persistLocked(next)
+        next
+    }
+
+    fun clearAll() = synchronized(lock) {
+        prefs.edit().remove("queued_occurrences_json").apply()
+    }
+
+    private fun persistLocked(items: List<QueuedWakeOccurrence>) {
+        val arr = org.json.JSONArray()
+        items.forEach { q ->
+            arr.put(
+                JSONObject().apply {
+                    put("alarmId", q.alarmId)
+                    put("label", q.label)
+                    put("triggerEpochMs", q.triggerEpochMs)
+                    put("isSnooze", q.isSnooze)
+                    put("messageText", q.messageText)
+                    put("messageStyle", q.messageStyle)
+                }
+            )
+        }
+        prefs.edit().putString("queued_occurrences_json", arr.toString()).apply()
+    }
+}
+
 object WakeLightSensorReader {
     fun hasAmbientLightSensor(context: Context): Boolean {
         val manager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return false

@@ -549,7 +549,7 @@ fun WakeAlarmEditorDialog(
                         valueRange = 1f..30f
                     )
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Max snoozes", style = MaterialTheme.typography.bodyMedium)
+                        Text("Max snoozes (0 = Disabled default)", style = MaterialTheme.typography.bodyMedium)
                         Text("${draft.maxSnoozes}", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                     }
                     Slider(

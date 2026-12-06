@@ -17,3 +17,10 @@ local.properties
 .env
 debug.keystore
 *-debug.log
+*.jks
+keystore.properties
+integrations/windows-agent/dist/
+integrations/windows-agent/build/
+integrations/nova-desk/dist/
+release-checksums/
+

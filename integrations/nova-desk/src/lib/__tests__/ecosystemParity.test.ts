@@ -381,4 +381,24 @@ describe('NOVA Desk Cross-Platform Parity', () => {
       'disabled_early'
     ]);
   });
+
+  it('builds Reading Room standings with editable custom rivals capped <= 540m/day and FRI rest respected', () => {
+    const [aarav] = starterSampleRivals('user_1');
+    // Force Friday rest check on 2026-12-04 (Friday)
+    const fridayState = buildRivalLiveState(
+      { ...aarav, restDayKey: 'FRI', dailyTargetMaxMin: 900 },
+      '2026-12-04',
+      10 * 60
+    );
+    expect(fridayState.status).toBe('RESTING');
+    expect(fridayState.todayStudiedMinutes).toBe(0);
+
+    // Even if custom profile asks for > 540m, healthy ceiling caps studied minutes <= 540m/day
+    const cappedState = buildRivalLiveState(
+      { ...aarav, restDayKey: 'FRI', dailyTargetMinMin: 500, dailyTargetMaxMin: 999 },
+      '2026-12-05', // Saturday
+      23 * 60
+    );
+    expect(cappedState.todayStudiedMinutes).toBeLessThanOrEqual(540);
+  });
 });
