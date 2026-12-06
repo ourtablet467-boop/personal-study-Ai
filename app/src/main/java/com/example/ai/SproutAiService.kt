@@ -1,6 +1,8 @@
 package com.example.ai
 
 import android.util.Log
+import com.example.alarm.WakeMessageStyle
+import com.example.model.AppLanguage
 import com.example.model.CompanionMessage
 import com.example.model.MessageSender
 import com.example.model.PersonalityIntensity
@@ -285,6 +287,37 @@ class SproutAiService {
                 }
             }
             accumulated.toString().trim()
+        }
+    }
+
+    suspend fun generateWakeAlarmMessage(
+        academicContext: String,
+        style: WakeMessageStyle,
+        language: AppLanguage,
+        companionName: String = "NOVA"
+    ): String {
+        val langInstruction = if (language == AppLanguage.BN) {
+            "Write in natural Bengali (বাংলা) with familiar English study terms where natural."
+        } else {
+            "Write in crisp, natural English."
+        }
+        val prompt = """
+            Write ONE short morning wake-up routine message (1-2 sentences, under 32 words) from $companionName to wake this student up for their 10-minute room-light routine before studying.
+            Style: ${style.label}
+            Language requirement: $langInstruction
+            No markdown, no emojis spam, no quiz or test questions.
+
+            Learner context:
+            $academicContext
+        """.trimIndent()
+        val intensity = when (style) {
+            WakeMessageStyle.CALM -> PersonalityIntensity.GENTLE
+            WakeMessageStyle.PLAYFUL -> PersonalityIntensity.PLAYFUL
+            WakeMessageStyle.FIRM, WakeMessageStyle.DIRECT -> PersonalityIntensity.STRICT
+            WakeMessageStyle.MOTIVATING -> PersonalityIntensity.PLAYFUL
+        }
+        return runWithFallback(companionName, intensity) { model ->
+            model.generateContent(prompt).text.orEmpty().trim()
         }
     }
 }

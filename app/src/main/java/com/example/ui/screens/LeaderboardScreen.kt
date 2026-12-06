@@ -264,16 +264,16 @@ fun LeaderboardScreen(
                     LeaderboardTier.entries.forEach { tier ->
                         val isCurrent = tier == currentTier
                         val tierAccent = when (tier) {
-                            LeaderboardTier.IRON -> Color(0xFF5D6A79)
-                            LeaderboardTier.BRONZE -> Color(0xFFA85E1B)
-                            LeaderboardTier.SILVER -> Color(0xFF5B6E82)
+                            LeaderboardTier.IRON -> if (nova.isDark) Color(0xFFA6B8CA) else Color(0xFF475569)
+                            LeaderboardTier.BRONZE -> if (nova.isDark) Color(0xFFE59A54) else Color(0xFF8C490E)
+                            LeaderboardTier.SILVER -> if (nova.isDark) Color(0xFFB8CADB) else Color(0xFF475A6E)
                             LeaderboardTier.GOLD -> nova.goldAccent
                             LeaderboardTier.DIAMOND -> nova.skyAccent
                             LeaderboardTier.PLATINUM -> nova.greenAccent
                             LeaderboardTier.INFINITY -> nova.purpleAccent
                         }
                         DuoCard(
-                            containerColor = if (isCurrent) nova.goldSoft.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surface,
+                            containerColor = if (isCurrent) nova.goldSoft else MaterialTheme.colorScheme.surface,
                             borderColor = if (isCurrent) tierAccent else MaterialTheme.colorScheme.outlineVariant,
                             contentPadding = 12.dp,
                             bottomLipDp = if (isCurrent) 3.dp else 2.dp
@@ -286,19 +286,20 @@ fun LeaderboardScreen(
                                 DuoIconBadge(
                                     icon = if (derivedXp >= tier.minXp) Icons.Rounded.EmojiEvents else Icons.Rounded.Lock,
                                     tint = tierAccent,
-                                    backgroundColor = tierAccent.copy(alpha = 0.14f),
+                                    backgroundColor = MaterialTheme.colorScheme.surfaceVariant,
                                     size = 40.dp,
                                     iconSize = 22.dp
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = "${tier.title} League",
-                                        style = MaterialTheme.typography.titleSmall
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = if (isCurrent) nova.onGoldSoft else MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
                                         text = "${tier.badgeTag} • ${tier.minXp}+ verified XP",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = if (isCurrent) nova.onGoldSoft else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                                 if (isCurrent) {
@@ -393,7 +394,7 @@ fun LeaderboardScreen(
                         }
                         standings.forEach { entry ->
                             DuoCard(
-                                containerColor = if (entry.isCurrentUser) nova.greenSoft.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surface,
+                                containerColor = if (entry.isCurrentUser) nova.greenSoft else MaterialTheme.colorScheme.surface,
                                 borderColor = if (entry.isCurrentUser) nova.greenAccent else MaterialTheme.colorScheme.outlineVariant,
                                 contentPadding = 12.dp
                             ) {
@@ -406,7 +407,11 @@ fun LeaderboardScreen(
                                         text = "#${entry.rank}",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.ExtraBold,
-                                        color = if (entry.rank == 1) nova.goldAccent else MaterialTheme.colorScheme.onSurface
+                                        color = when {
+                                            entry.isCurrentUser -> nova.onGreenSoft
+                                            entry.rank == 1 -> nova.goldAccent
+                                            else -> MaterialTheme.colorScheme.onSurface
+                                        }
                                     )
                                     RivalAvatarBadge(
                                         style = entry.avatarStyle,
@@ -419,10 +424,19 @@ fun LeaderboardScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            Text(entry.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                            Text(
+                                                text = entry.displayName,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (entry.isCurrentUser) nova.onGreenSoft else MaterialTheme.colorScheme.onSurface
+                                            )
                                             Surface(
                                                 shape = RoundedCornerShape(6.dp),
-                                                color = if (entry.isCurrentUser) nova.greenSoft else nova.purpleSoft
+                                                color = if (entry.isCurrentUser) nova.greenSoft else nova.purpleSoft,
+                                                border = BorderStroke(
+                                                    1.dp,
+                                                    if (entry.isCurrentUser) nova.greenAccent else nova.purpleAccent
+                                                )
                                             ) {
                                                 Text(
                                                     text = if (entry.isCurrentUser) "YOU" else "PSEUDO RIVAL",
@@ -436,14 +450,14 @@ fun LeaderboardScreen(
                                         Text(
                                             text = "${formatMinutesCompact(entry.periodStudiedMinutes)} • ${entry.streakDays}d streak",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = if (entry.isCurrentUser) nova.onGreenSoft else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                     Text(
                                         text = "${entry.scorePoints} pts",
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.ExtraBold,
-                                        color = nova.skyAccent
+                                        color = if (entry.isCurrentUser) nova.onGreenSoft else nova.skyAccent
                                     )
                                 }
                             }

@@ -75,11 +75,15 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.ai.AiUsageGuard
 import com.example.ai.SproutAiService
+import com.example.alarm.WakeAlarmConfigStore
+import com.example.alarm.WakeAlarmScheduler
 import com.example.auth.signOut
 import com.example.core.FocusTimerPersistence
 import com.example.core.configureAppCheck
 import com.example.data.AcademicMemoryRepository
 import com.example.data.LocalAcademicCache
+import com.example.data.LocalPseudoRivalCache
+import com.example.data.PseudoRivalRepository
 import com.example.data.StudyRepository
 import com.example.integrations.AndroidPlatformIntegrationManager
 import com.example.model.AccountabilityMode
@@ -138,14 +142,16 @@ class MainActivity : ComponentActivity() {
         // Configure App Check before Firebase / UI initialization
         configureAppCheck(this, intent)
 
+        val openAlarmSettings = intent?.getBooleanExtra(WakeAlarmScheduler.EXTRA_OPEN_ALARM_SETTINGS, false) == true
+
         setContent {
-            AppContent()
+            AppContent(initialOpenAlarmSettings = openAlarmSettings)
         }
     }
 }
 
 @Composable
-fun AppContent() {
+fun AppContent(initialOpenAlarmSettings: Boolean = false) {
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
     var justSignedIn by remember { mutableStateOf(false) }
 
@@ -182,7 +188,8 @@ fun AppContent() {
                 defaultDisplayName = displayName,
                 userEmail = userEmail,
                 justSignedIn = justSignedIn,
-                onConsumedSignInEvent = { justSignedIn = false }
+                onConsumedSignInEvent = { justSignedIn = false },
+                initialOpenAlarmSettings = initialOpenAlarmSettings
             )
         }
     }
@@ -194,7 +201,8 @@ private fun AuthenticatedNovaShell(
     defaultDisplayName: String,
     userEmail: String?,
     justSignedIn: Boolean = false,
-    onConsumedSignInEvent: () -> Unit = {}
+    onConsumedSignInEvent: () -> Unit = {},
+    initialOpenAlarmSettings: Boolean = false
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -211,6 +219,8 @@ private fun AuthenticatedNovaShell(
                 val databaseId = app.getString(R.string.firestore_database_id)
                 val db = FirebaseFirestore.getInstance(databaseId)
                 val cache = LocalAcademicCache(app)
+                val rivalCache = LocalPseudoRivalCache(app)
+                val alarmStore = WakeAlarmConfigStore(app)
                 StudyViewModel(
                     repository = StudyRepository(db),
                     aiService = SproutAiService(),
@@ -220,16 +230,21 @@ private fun AuthenticatedNovaShell(
                     aiGuard = AiUsageGuard(app),
                     platformBridge = AndroidPlatformIntegrationManager(app),
                     academicRepo = AcademicMemoryRepository(db, cache),
-                    academicCache = cache
+                    academicCache = cache,
+                    pseudoRivalRepo = PseudoRivalRepository(db, rivalCache),
+                    pseudoRivalCache = rivalCache,
+                    wakeAlarmStore = alarmStore,
+                    wakeAlarmDb = db
                 )
             }
         }
     )
 
-    DisposableEffect(lifecycleOwner, viewModel) {
+    DisposableEffect(lifecycleOwner, viewModel, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refreshPlatformStatus()
+                viewModel.syncWakeAlarmOnResume(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -246,6 +261,9 @@ private fun AuthenticatedNovaShell(
     val aiGuardSnapshot by viewModel.aiGuardSnapshot.collectAsStateWithLifecycle()
     val novaReactionState by viewModel.novaReactionState.collectAsStateWithLifecycle()
     val activeFullScreenScene by viewModel.activeFullScreenScene.collectAsStateWithLifecycle()
+    val pseudoRivals by viewModel.pseudoRivalsState.collectAsStateWithLifecycle()
+    val wakeAlarmConfig by viewModel.wakeAlarmState.collectAsStateWithLifecycle()
+    val wakeAlarmAiGenerating by viewModel.wakeAlarmAiGenerating.collectAsStateWithLifecycle()
 
     LaunchedEffect(justSignedIn) {
         if (justSignedIn) {
@@ -254,9 +272,11 @@ private fun AuthenticatedNovaShell(
         }
     }
 
-    var currentTab by rememberSaveable { mutableStateOf(NovaDestination.HOME) }
+    var currentTab by rememberSaveable {
+        mutableStateOf(if (initialOpenAlarmSettings) NovaDestination.PROFILE else NovaDestination.HOME)
+    }
     var reopenOnboarding by rememberSaveable { mutableStateOf(false) }
-    var profileInitialSubTab by rememberSaveable { mutableIntStateOf(0) }
+    var profileInitialSubTab by rememberSaveable { mutableIntStateOf(if (initialOpenAlarmSettings) 2 else 0) }
     var profileOpenVersion by rememberSaveable { mutableIntStateOf(0) }
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -505,10 +525,28 @@ private fun AuthenticatedNovaShell(
                                             NovaDestination.BATTLE -> BattleScreen(
                                                 data = data,
                                                 onOpenFocusHub = { currentTab = NovaDestination.FOCUS },
-                                                onNovaTapped = { viewModel.onNovaTapped() }
+                                                onNovaTapped = { viewModel.onNovaTapped() },
+                                                pseudoRivals = pseudoRivals,
+                                                focusState = focusState,
+                                                onStartFocus = { id, name, topic, mins ->
+                                                    viewModel.openFocusSession(id, name, topic, mins)
+                                                },
+                                                onSaveRival = { viewModel.upsertPseudoRival(it) },
+                                                onTogglePauseRival = { viewModel.togglePseudoRivalPaused(it) },
+                                                onResetRivalHistory = { viewModel.resetPseudoRivalHistory(it) },
+                                                onArchiveRival = { rival, archived ->
+                                                    viewModel.archivePseudoRival(rival, archived)
+                                                },
+                                                onDeleteRival = { viewModel.deletePseudoRival(it) },
+                                                onAddStarterRivals = { viewModel.addStarterPseudoRivals() }
                                             )
 
-                                            NovaDestination.LEADERBOARD -> LeaderboardScreen(data = data)
+                                            NovaDestination.LEADERBOARD -> LeaderboardScreen(
+                                                data = data,
+                                                pseudoRivals = pseudoRivals,
+                                                focusState = focusState,
+                                                onNavigateToBattleRoom = { currentTab = NovaDestination.BATTLE }
+                                            )
 
                                             NovaDestination.PROFILE -> key(profileOpenVersion) {
                                                 ProfileHubScreen(
@@ -584,7 +622,21 @@ private fun AuthenticatedNovaShell(
                                                     onSignOut = {
                                                         signOut(credentialManager = credentialManager, scope = scope)
                                                     },
-                                                    initialSubTab = profileInitialSubTab
+                                                    initialSubTab = profileInitialSubTab,
+                                                    wakeAlarmConfig = wakeAlarmConfig,
+                                                    isWakeAlarmAiGenerating = wakeAlarmAiGenerating,
+                                                    onUpdateWakeAlarm = { showBanner, transform ->
+                                                        viewModel.updateWakeAlarmConfig(context, showBanner, transform)
+                                                    },
+                                                    onToggleFavoriteWakeMessage = { msgId ->
+                                                        viewModel.toggleFavoriteWakeMessage(msgId)
+                                                    },
+                                                    onGenerateAiWakeMessage = {
+                                                        viewModel.generateAiWakeMessage(data)
+                                                    },
+                                                    onRemoveCachedAiWakeMessage = { txt ->
+                                                        viewModel.removeCachedAiWakeMessage(txt)
+                                                    }
                                                 )
                                             }
                                         }

@@ -395,3 +395,143 @@ test("HSC 2027 onboarding profile, Know Me memories, and academicRecords rules",
     })
   );
 });
+
+test("Pseudo rivals: owner CRUD, healthy 9h ceiling enforcement, partial pause/archive/reset, and isolation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const now = new Date(Date.now() - 5000);
+
+  const validRival = {
+    userId: ALICE_UID,
+    displayName: "Aarav (AI Sim)",
+    nickname: "Steady",
+    avatarStyle: "EMERALD_SCHOLAR",
+    colorThemeIndex: 0,
+    bio: "Consistent morning physics sprints.",
+    academicLevel: "HSC",
+    examYear: 2027,
+    academicGroup: "Science",
+    subjectsCsv: "Physics, Higher Math, Chemistry",
+    strongSubjectsCsv: "Physics",
+    weakSubjectsCsv: "Organic Chemistry",
+    goalNote: "BUET CSE",
+    preset: "THE_CONSISTENT_ONE",
+    difficulty: "COMPETITIVE",
+    dailyTargetMinMin: 210,
+    dailyTargetMaxMin: 300,
+    weeklyTargetHours: 26,
+    preferredStudyWindow: "MORNING",
+    sessionMinMinutes: 40,
+    sessionMaxMinutes: 55,
+    breakMinutes: 10,
+    dailySessionsMin: 4,
+    dailySessionsMax: 6,
+    restDayKey: "FRI",
+    consistencyPercent: 85,
+    variabilityPercent: 15,
+    paused: false,
+    archived: false,
+    historyResetEpochMs: 0,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("pseudoRivals").doc("starter_aarav").set(validRival)
+  );
+
+  // Partial update: pause, archive, history reset
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("pseudoRivals").doc("starter_aarav").update({
+      paused: true,
+      archived: true,
+      historyResetEpochMs: Date.now() - 1000,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Unhealthy 17-hour cap (1020 min > 540 min) MUST fail
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("pseudoRivals").doc("rival_extreme").set({
+      ...validRival,
+      dailyTargetMaxMin: 1020,
+    })
+  );
+
+  // Cross-user & unauthenticated denial
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("pseudoRivals").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("pseudoRivals").doc("starter_aarav").delete());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("pseudoRivals").get());
+});
+
+test("Wake alarms: owner CRUD, range validation, and cross-user isolation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 5000);
+
+  const validAlarm = {
+    userId: ALICE_UID,
+    alarmId: "primary",
+    enabled: true,
+    hour: 6,
+    minute: 0,
+    repeatDays: ["SUN", "MON", "TUE", "WED", "THU", "SAT"],
+    label: "Morning Study Routine",
+    style: "MOTIVATING",
+    language: "EN",
+    vibrationEnabled: true,
+    lightRoutineEnabled: true,
+    lightThresholdLux: 75.0,
+    lightRoutineMinutes: 10,
+    musicEnabled: true,
+    musicTrack: "SOFT_PIANO",
+    musicVolumePercent: 28,
+    snoozeMinutes: 5,
+    maxSnoozes: 3,
+    primaryDeviceId: "android_pixel_1",
+    customMessage: "",
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("wakeAlarms").doc("primary").set(validAlarm)
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("wakeAlarms").doc("primary").update({
+      hour: 5,
+      minute: 45,
+      repeatDays: [],
+      style: "FIRM",
+      language: "BN",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Out-of-bounds volume (> 70%) and invalid repeat day rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("wakeAlarms").doc("bad_vol").set({
+      ...validAlarm,
+      alarmId: "bad_vol",
+      musicVolumePercent: 100,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("wakeAlarms").doc("bad_day").set({
+      ...validAlarm,
+      alarmId: "bad_day",
+      repeatDays: ["MON", "SOMEDAY"],
+    })
+  );
+
+  // Cross-user isolation
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("wakeAlarms").get());
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("wakeAlarms").doc("primary").update({
+      enabled: false,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+});
+

@@ -135,7 +135,7 @@ fun PlannerHubScreen(
                         modifier = Modifier
                             .then(if (isWide) Modifier.weight(1f) else Modifier.fillMaxWidth())
                             .testTag("planner_take_photo_card"),
-                        containerColor = nova.skySoft.copy(alpha = 0.72f),
+                        containerColor = nova.skySoft,
                         borderColor = nova.skyAccent,
                         contentPadding = 14.dp,
                         onClick = { activePreviewModal = PlannerInputPreviewType.TAKE_PHOTO }
@@ -159,7 +159,7 @@ fun PlannerHubScreen(
                                 Text(
                                     text = "Diary, notebook & whiteboard (PART 2)",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    color = nova.onSkySoft
                                 )
                             }
                         }
@@ -169,7 +169,7 @@ fun PlannerHubScreen(
                         modifier = Modifier
                             .then(if (isWide) Modifier.weight(1f) else Modifier.fillMaxWidth())
                             .testTag("planner_gallery_upload_card"),
-                        containerColor = nova.purpleSoft.copy(alpha = 0.72f),
+                        containerColor = nova.purpleSoft,
                         borderColor = nova.purpleAccent,
                         contentPadding = 14.dp,
                         onClick = { activePreviewModal = PlannerInputPreviewType.UPLOAD_GALLERY }
@@ -193,7 +193,7 @@ fun PlannerHubScreen(
                                 Text(
                                     text = "Gallery, screenshots & PDFs (PART 2)",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    color = nova.onPurpleSoft
                                 )
                             }
                         }
@@ -203,7 +203,7 @@ fun PlannerHubScreen(
                         modifier = Modifier
                             .then(if (isWide) Modifier.weight(1f) else Modifier.fillMaxWidth())
                             .testTag("planner_write_plan_card"),
-                        containerColor = nova.greenSoft.copy(alpha = 0.75f),
+                        containerColor = nova.greenSoft,
                         borderColor = nova.greenAccent,
                         contentPadding = 14.dp,
                         onClick = { showKeepQuickWriteDialog = true }
@@ -227,7 +227,7 @@ fun PlannerHubScreen(
                                 Text(
                                     text = "Type or paste multi-line weekly study notes",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    color = nova.onGreenSoft
                                 )
                             }
                         }
@@ -307,6 +307,11 @@ fun PlannerHubScreen(
                     onSaveParsedPlan(newSubjects, newTopics)
                 }
                 showKeepQuickWriteDialog = false
+            },
+            onSavePartialKeepOpen = { newSubjects, newTopics ->
+                if (newSubjects.isNotEmpty() || newTopics.isNotEmpty()) {
+                    onSaveParsedPlan(newSubjects, newTopics)
+                }
             }
         )
     }

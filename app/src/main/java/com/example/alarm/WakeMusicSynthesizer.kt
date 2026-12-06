@@ -7,6 +7,9 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,7 +24,8 @@ import kotlin.math.sin
 
 /**
  * Offline synthesized low-volume ambient instrumental generator using Android AudioTrack.
- * Produces non-copyrighted gentle study tones/chimes with smooth fade-in and respects AudioManager focus.
+ * Produces non-copyrighted gentle study tones/chimes with smooth fade-in, AudioManager focus handling,
+ * and strict zero-override of system volume.
  */
 class WakeMusicSynthesizer(private val context: Context) {
 
@@ -32,20 +36,35 @@ class WakeMusicSynthesizer(private val context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var playJob: Job? = null
+    private var previewStopJob: Job? = null
     @Volatile private var audioTrack: AudioTrack? = null
     @Volatile private var currentVolumeScale: Float = 0.28f
+    @Volatile private var audioFocusDuckScale: Float = 1.0f
     private var focusRequest: Any? = null
+
+    private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { change ->
+        when (change) {
+            AudioManager.AUDIOFOCUS_LOSS -> stop()
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> audioFocusDuckScale = 0f
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> audioFocusDuckScale = 0.25f
+            AudioManager.AUDIOFOCUS_GAIN -> audioFocusDuckScale = 1.0f
+        }
+    }
+
+    val isPlaying: Boolean
+        get() = playJob?.isActive == true
 
     fun startLoop(track: WakeMusicTrack, volumePercent: Int, isAlertRingMode: Boolean = false) {
         stop()
         if (track == WakeMusicTrack.SILENT && !isAlertRingMode) return
         currentVolumeScale = if (isAlertRingMode) {
-            (volumePercent.coerceIn(15, 75) / 100f)
+            (volumePercent.coerceIn(10, 70) / 100f)
         } else {
-            (volumePercent.coerceIn(5, 60) / 100f)
+            (volumePercent.coerceIn(5, 65) / 100f)
         }
+        audioFocusDuckScale = 1.0f
+        requestAudioFocus(isAlertRingMode)
 
-        requestAudioFocus()
         val effectiveTrack = if (track == WakeMusicTrack.SILENT && isAlertRingMode) {
             WakeMusicTrack.DAWN_CHIMES
         } else {
@@ -89,10 +108,12 @@ class WakeMusicSynthesizer(private val context: Context) {
                 val chunk = ShortArray(2048)
                 var offset = 0
                 while (isActive) {
-                    val vol = currentVolumeScale * fadeGain
+                    val vol = currentVolumeScale * fadeGain * audioFocusDuckScale
                     for (i in chunk.indices) {
                         val s = loopSamples[offset]
-                        chunk[i] = (s * vol).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                        chunk[i] = (s * vol).toInt()
+                            .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                            .toShort()
                         offset++
                         if (offset >= loopSamples.size) offset = 0
                     }
@@ -107,12 +128,14 @@ class WakeMusicSynthesizer(private val context: Context) {
     }
 
     fun playPreview(track: WakeMusicTrack, volumePercent: Int) {
+        previewStopJob?.cancel()
+        previewStopJob = null
         if (track == WakeMusicTrack.SILENT) {
             stop()
             return
         }
         startLoop(track, volumePercent, isAlertRingMode = false)
-        scope.launch {
+        previewStopJob = scope.launch {
             delay(4_500L)
             stop()
         }
@@ -123,6 +146,8 @@ class WakeMusicSynthesizer(private val context: Context) {
     }
 
     fun stop() {
+        previewStopJob?.cancel()
+        previewStopJob = null
         playJob?.cancel()
         playJob = null
         val track = audioTrack
@@ -143,7 +168,6 @@ class WakeMusicSynthesizer(private val context: Context) {
         val total = SAMPLE_RATE * durationSec
         val out = FloatArray(total)
 
-        // Gentle pentatonic / major7 chord frequencies (C4, E4, G4, B4, D5)
         val notes = when (track) {
             WakeMusicTrack.SOFT_PIANO -> doubleArrayOf(261.63, 329.63, 392.00, 493.88)
             WakeMusicTrack.WARM_PAD -> doubleArrayOf(220.00, 277.18, 329.63, 440.00)
@@ -184,29 +208,117 @@ class WakeMusicSynthesizer(private val context: Context) {
         return out
     }
 
-    private fun requestAudioFocus() {
+    @Suppress("DEPRECATION")
+    private fun requestAudioFocus(isAlertRingMode: Boolean) {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
                 .setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setUsage(if (isAlertRingMode) AudioAttributes.USAGE_ALARM else AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                         .build()
                 )
+                .setOnAudioFocusChangeListener(focusChangeListener)
                 .build()
             focusRequest = req
             am.requestAudioFocus(req)
+        } else {
+            val stream = if (isAlertRingMode) AudioManager.STREAM_ALARM else AudioManager.STREAM_MUSIC
+            am.requestAudioFocus(focusChangeListener, stream, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
         }
     }
 
+    @Suppress("DEPRECATION")
     private fun abandonAudioFocus() {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             (focusRequest as? AudioFocusRequest)?.let { req ->
                 am.abandonAudioFocusRequest(req)
             }
+        } else {
+            am.abandonAudioFocus(focusChangeListener)
         }
         focusRequest = null
+    }
+}
+
+/**
+ * Coordinates alarm playback & gentle haptic vibration across WakeAlarmActivity and
+ * WakeAlarmReceiver notification actions so Dismiss/Snooze always stop audio & vibration cleanly.
+ */
+object WakeAlarmPlaybackController {
+
+    @Volatile private var activeSynth: WakeMusicSynthesizer? = null
+
+    fun startAlert(
+        context: Context,
+        track: WakeMusicTrack,
+        volumePercent: Int,
+        musicEnabled: Boolean,
+        vibrationEnabled: Boolean,
+        isAlertRingMode: Boolean = true
+    ) {
+        stopAudioOnly()
+        if (musicEnabled) {
+            val synth = WakeMusicSynthesizer(context.applicationContext)
+            activeSynth = synth
+            synth.startLoop(track, volumePercent, isAlertRingMode = isAlertRingMode)
+        }
+        if (vibrationEnabled) {
+            startGentleVibration(context.applicationContext)
+        } else {
+            stopVibration(context.applicationContext)
+        }
+    }
+
+    fun updateVolume(volumePercent: Int) {
+        activeSynth?.updateVolume(volumePercent)
+    }
+
+    fun stopAudioOnly() {
+        activeSynth?.stop()
+        activeSynth = null
+    }
+
+    fun stopAll(context: Context) {
+        stopAudioOnly()
+        stopVibration(context.applicationContext)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun startGentleVibration(context: Context) {
+        runCatching {
+            val vibrator = obtainVibrator(context) ?: return
+            if (!vibrator.hasVibrator()) return
+            val pattern = longArrayOf(0L, 450L, 850L)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val amps = intArrayOf(0, 120, 0)
+                val effect = if (vibrator.hasAmplitudeControl()) {
+                    VibrationEffect.createWaveform(pattern, amps, 0)
+                } else {
+                    VibrationEffect.createWaveform(pattern, 0)
+                }
+                vibrator.vibrate(effect)
+            } else {
+                vibrator.vibrate(pattern, 0)
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    fun stopVibration(context: Context) {
+        runCatching {
+            obtainVibrator(context)?.cancel()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun obtainVibrator(context: Context): Vibrator? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+        } else {
+            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
     }
 }

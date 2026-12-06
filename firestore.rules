@@ -214,6 +214,63 @@ service cloud.firestore {
              isValidMemorySource(data.source);
     }
 
+    function isValidPseudoRival(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             data.nickname is string && data.nickname.size() <= 30 &&
+             data.avatarStyle in ['CYBER_OWL', 'EMERALD_SCHOLAR', 'SKY_NAVIGATOR', 'AMBER_LANTERN', 'VIOLET_COSMOS', 'CORAL_SPRINTER'] &&
+             data.colorThemeIndex is int && data.colorThemeIndex >= 0 && data.colorThemeIndex <= 5 &&
+             data.bio is string && data.bio.size() <= 240 &&
+             data.academicLevel is string && data.academicLevel.size() >= 1 && data.academicLevel.size() <= 40 &&
+             data.examYear is int && data.examYear >= 2024 && data.examYear <= 2040 &&
+             data.academicGroup is string && data.academicGroup.size() >= 1 && data.academicGroup.size() <= 40 &&
+             data.subjectsCsv is string && data.subjectsCsv.size() >= 1 && data.subjectsCsv.size() <= 240 &&
+             data.strongSubjectsCsv is string && data.strongSubjectsCsv.size() <= 160 &&
+             data.weakSubjectsCsv is string && data.weakSubjectsCsv.size() <= 160 &&
+             data.goalNote is string && data.goalNote.size() <= 140 &&
+             data.preset in ['THE_CONSISTENT_ONE', 'THE_DEEP_WORKER', 'THE_SCIENCE_SPECIALIST', 'THE_BALANCED_SCHOLAR', 'THE_UNPREDICTABLE_COMPETITOR'] &&
+             data.difficulty in ['EASY', 'MODERATE', 'COMPETITIVE', 'VERY_COMPETITIVE'] &&
+             data.dailyTargetMinMin is int && data.dailyTargetMinMin >= 30 && data.dailyTargetMinMin <= 420 &&
+             data.dailyTargetMaxMin is int && data.dailyTargetMaxMin >= data.dailyTargetMinMin && data.dailyTargetMaxMin <= 540 &&
+             data.weeklyTargetHours is int && data.weeklyTargetHours >= 1 && data.weeklyTargetHours <= 56 &&
+             data.preferredStudyWindow in ['MORNING', 'AFTERNOON', 'EVENING', 'LATE_NIGHT', 'MIXED'] &&
+             data.sessionMinMinutes is int && data.sessionMinMinutes >= 20 && data.sessionMinMinutes <= 90 &&
+             data.sessionMaxMinutes is int && data.sessionMaxMinutes >= data.sessionMinMinutes && data.sessionMaxMinutes <= 95 &&
+             data.breakMinutes is int && data.breakMinutes >= 5 && data.breakMinutes <= 20 &&
+             data.dailySessionsMin is int && data.dailySessionsMin >= 1 && data.dailySessionsMin <= 8 &&
+             data.dailySessionsMax is int && data.dailySessionsMax >= data.dailySessionsMin && data.dailySessionsMax <= 10 &&
+             data.restDayKey in ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'] &&
+             data.consistencyPercent is int && data.consistencyPercent >= 20 && data.consistencyPercent <= 96 &&
+             data.variabilityPercent is int && data.variabilityPercent >= 0 && data.variabilityPercent <= 45 &&
+             data.paused is bool &&
+             data.archived is bool &&
+             data.historyResetEpochMs is int && data.historyResetEpochMs >= 0;
+    }
+
+    function isValidWakeAlarm(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             isValidId(data.alarmId) &&
+             data.enabled is bool &&
+             data.hour is int && data.hour >= 0 && data.hour <= 23 &&
+             data.minute is int && data.minute >= 0 && data.minute <= 59 &&
+             data.repeatDays is list && data.repeatDays.size() <= 7 &&
+             data.repeatDays.hasOnly(['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN']) &&
+             data.label is string && data.label.size() >= 1 && data.label.size() <= 60 &&
+             data.style in ['CALM', 'MOTIVATING', 'DIRECT', 'PLAYFUL', 'FIRM'] &&
+             data.language in ['EN', 'BN'] &&
+             data.vibrationEnabled is bool &&
+             data.lightRoutineEnabled is bool &&
+             data.lightThresholdLux is number && data.lightThresholdLux >= 20 && data.lightThresholdLux <= 350 &&
+             data.lightRoutineMinutes is int && data.lightRoutineMinutes >= 1 && data.lightRoutineMinutes <= 30 &&
+             data.musicEnabled is bool &&
+             data.musicTrack in ['SOFT_PIANO', 'WARM_PAD', 'DAWN_CHIMES', 'SILENT'] &&
+             data.musicVolumePercent is int && data.musicVolumePercent >= 5 && data.musicVolumePercent <= 70 &&
+             data.snoozeMinutes is int && data.snoozeMinutes >= 1 && data.snoozeMinutes <= 30 &&
+             data.maxSnoozes is int && data.maxSnoozes >= 0 && data.maxSnoozes <= 5 &&
+             data.primaryDeviceId is string && data.primaryDeviceId.size() <= 128 &&
+             data.customMessage is string && data.customMessage.size() <= 300;
+    }
+
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
       allow list: if false;
@@ -592,6 +649,101 @@ service cloud.firestore {
                          ]);
 
         allow delete: if isOwner(userId) && isValidId(recordId);
+      }
+
+      match /pseudoRivals/{rivalId} {
+        allow get: if isOwner(userId) && isValidId(rivalId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(rivalId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'userId', 'displayName', 'nickname', 'avatarStyle', 'colorThemeIndex',
+                           'bio', 'academicLevel', 'examYear', 'academicGroup', 'subjectsCsv',
+                           'strongSubjectsCsv', 'weakSubjectsCsv', 'goalNote', 'preset', 'difficulty',
+                           'dailyTargetMinMin', 'dailyTargetMaxMin', 'weeklyTargetHours',
+                           'preferredStudyWindow', 'sessionMinMinutes', 'sessionMaxMinutes',
+                           'breakMinutes', 'dailySessionsMin', 'dailySessionsMax', 'restDayKey',
+                           'consistencyPercent', 'variabilityPercent', 'paused', 'archived',
+                           'historyResetEpochMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'displayName', 'nickname', 'avatarStyle', 'colorThemeIndex',
+                           'bio', 'academicLevel', 'examYear', 'academicGroup', 'subjectsCsv',
+                           'strongSubjectsCsv', 'weakSubjectsCsv', 'goalNote', 'preset', 'difficulty',
+                           'dailyTargetMinMin', 'dailyTargetMaxMin', 'weeklyTargetHours',
+                           'preferredStudyWindow', 'sessionMinMinutes', 'sessionMaxMinutes',
+                           'breakMinutes', 'dailySessionsMin', 'dailySessionsMax', 'restDayKey',
+                           'consistencyPercent', 'variabilityPercent', 'paused', 'archived',
+                           'historyResetEpochMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidPseudoRival(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(rivalId) &&
+                         isValidPseudoRival(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'displayName', 'nickname', 'avatarStyle', 'colorThemeIndex',
+                           'bio', 'academicLevel', 'examYear', 'academicGroup', 'subjectsCsv',
+                           'strongSubjectsCsv', 'weakSubjectsCsv', 'goalNote', 'preset', 'difficulty',
+                           'dailyTargetMinMin', 'dailyTargetMaxMin', 'weeklyTargetHours',
+                           'preferredStudyWindow', 'sessionMinMinutes', 'sessionMaxMinutes',
+                           'breakMinutes', 'dailySessionsMin', 'dailySessionsMax', 'restDayKey',
+                           'consistencyPercent', 'variabilityPercent', 'paused', 'archived',
+                           'historyResetEpochMs', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(rivalId);
+      }
+
+      match /wakeAlarms/{alarmId} {
+        allow get: if isOwner(userId) && isValidId(alarmId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(alarmId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().alarmId == alarmId &&
+                         incoming().keys().hasAll([
+                           'userId', 'alarmId', 'enabled', 'hour', 'minute', 'repeatDays',
+                           'label', 'style', 'language', 'vibrationEnabled', 'lightRoutineEnabled',
+                           'lightThresholdLux', 'lightRoutineMinutes', 'musicEnabled', 'musicTrack',
+                           'musicVolumePercent', 'snoozeMinutes', 'maxSnoozes', 'primaryDeviceId',
+                           'customMessage', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'alarmId', 'enabled', 'hour', 'minute', 'repeatDays',
+                           'label', 'style', 'language', 'vibrationEnabled', 'lightRoutineEnabled',
+                           'lightThresholdLux', 'lightRoutineMinutes', 'musicEnabled', 'musicTrack',
+                           'musicVolumePercent', 'snoozeMinutes', 'maxSnoozes', 'primaryDeviceId',
+                           'customMessage', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidWakeAlarm(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(alarmId) &&
+                         isValidWakeAlarm(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().alarmId == existing().alarmId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'enabled', 'hour', 'minute', 'repeatDays',
+                           'label', 'style', 'language', 'vibrationEnabled', 'lightRoutineEnabled',
+                           'lightThresholdLux', 'lightRoutineMinutes', 'musicEnabled', 'musicTrack',
+                           'musicVolumePercent', 'snoozeMinutes', 'maxSnoozes', 'primaryDeviceId',
+                           'customMessage', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(alarmId);
       }
     }
   }

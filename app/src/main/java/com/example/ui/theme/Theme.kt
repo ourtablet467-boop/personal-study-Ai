@@ -48,7 +48,7 @@ data class NovaSemanticColors(
     val alarmOnSurface: Color
 )
 
-private val LightNovaSemanticColors = NovaSemanticColors(
+internal val LightNovaSemanticColors = NovaSemanticColors(
     isDark = false,
     greenAccent = NovaGreenAction,
     greenSoft = NovaGreenSoft,
@@ -81,7 +81,7 @@ private val LightNovaSemanticColors = NovaSemanticColors(
     alarmOnSurface = Color(0xFFF4F8FB)
 )
 
-private val DarkNovaSemanticColors = NovaSemanticColors(
+internal val DarkNovaSemanticColors = NovaSemanticColors(
     isDark = true,
     greenAccent = Color(0xFF7BE82E),
     greenSoft = Color(0xFF1E4406),

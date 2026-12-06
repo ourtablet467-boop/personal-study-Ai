@@ -63,7 +63,8 @@ data class WakeAlarmConfig(
     val favoriteMessageIds: Set<String> = emptySet(),
     val cachedAiMessages: List<String> = emptyList(),
     val rotationIndex: Int = 0,
-    val nextTriggerEpochMs: Long = 0L
+    val nextTriggerEpochMs: Long = 0L,
+    val exactScheduleUsed: Boolean = false
 ) {
     fun formattedTime(): String {
         val h12 = when (val h = hour % 12) {

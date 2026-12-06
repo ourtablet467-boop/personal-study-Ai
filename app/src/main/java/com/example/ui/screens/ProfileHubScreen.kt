@@ -54,6 +54,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.ai.AiGuardSnapshot
+import com.example.alarm.WakeAlarmConfig
 import com.example.model.AcademicRecord
 import com.example.model.AccountabilityMode
 import com.example.model.ActivityCategory
@@ -112,7 +113,13 @@ fun ProfileHubScreen(
     onRefreshPermissions: () -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
-    initialSubTab: Int = 0
+    initialSubTab: Int = 0,
+    wakeAlarmConfig: WakeAlarmConfig = WakeAlarmConfig(),
+    isWakeAlarmAiGenerating: Boolean = false,
+    onUpdateWakeAlarm: (showBanner: Boolean, (WakeAlarmConfig) -> WakeAlarmConfig) -> Unit = { _, _ -> },
+    onToggleFavoriteWakeMessage: (String) -> Unit = {},
+    onGenerateAiWakeMessage: () -> Unit = {},
+    onRemoveCachedAiWakeMessage: (String) -> Unit = {}
 ) {
     var selectedSubTab by rememberSaveable { mutableIntStateOf(initialSubTab) }
     var showAiChatOverlay by rememberSaveable { mutableStateOf(false) }
@@ -286,6 +293,12 @@ fun ProfileHubScreen(
                     onDeleteAppRule = onDeleteAppRule,
                     onRefreshPermissions = onRefreshPermissions,
                     onSignOut = onSignOut,
+                    wakeAlarmConfig = wakeAlarmConfig,
+                    isWakeAlarmAiGenerating = isWakeAlarmAiGenerating,
+                    onUpdateWakeAlarm = onUpdateWakeAlarm,
+                    onToggleFavoriteWakeMessage = onToggleFavoriteWakeMessage,
+                    onGenerateAiWakeMessage = onGenerateAiWakeMessage,
+                    onRemoveCachedAiWakeMessage = onRemoveCachedAiWakeMessage,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -540,7 +553,7 @@ private fun AcademicRecordsTabContent(
             }
 
             val novaRecords = MaterialTheme.novaColors
-            DuoCard(containerColor = novaRecords.purpleSoft.copy(alpha = 0.72f), borderColor = novaRecords.purpleAccent, contentPadding = 12.dp) {
+            DuoCard(containerColor = novaRecords.purpleSoft, borderColor = novaRecords.purpleAccent, contentPadding = 12.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Icon(Icons.Rounded.UploadFile, contentDescription = null, tint = novaRecords.purpleAccent)
                     Text(

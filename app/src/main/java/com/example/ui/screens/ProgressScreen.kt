@@ -316,9 +316,9 @@ private fun DisciplineTrendCard(
         TrendDirection.NO_DATA -> MaterialTheme.colorScheme.surfaceVariant
     }
     val badgeTextColor = when (trend.trendDirection) {
-        TrendDirection.IMPROVING -> MaterialTheme.colorScheme.primary
+        TrendDirection.IMPROVING -> MaterialTheme.colorScheme.onPrimaryContainer
         TrendDirection.STEADY -> MaterialTheme.colorScheme.onSecondaryContainer
-        TrendDirection.SLIPPING -> MaterialTheme.colorScheme.error
+        TrendDirection.SLIPPING -> MaterialTheme.colorScheme.onErrorContainer
         TrendDirection.NO_DATA -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
@@ -371,7 +371,7 @@ private fun DisciplineTrendCard(
                     Text(
                         text = trendNovaNote,
                         style = MaterialTheme.typography.bodySmall,
-                        color = badgeTextColor
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -417,7 +417,7 @@ private fun DisciplineTrendCard(
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = MaterialTheme.shapes.medium,
-                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
+                color = MaterialTheme.colorScheme.errorContainer
             ) {
                 Column(
                     modifier = Modifier.padding(12.dp),
@@ -426,13 +426,13 @@ private fun DisciplineTrendCard(
                     Text(
                         text = "Subjects Falling Behind Weekly Pace",
                         style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.error
+                        color = MaterialTheme.colorScheme.onErrorContainer
                     )
                     trend.laggingSubjects.take(3).forEach { deficit ->
                         Text(
                             text = "• ${deficit.subjectName}: ${formatMinutesCompact(deficit.actualWeeklyMinutes)} logged vs ${formatMinutesCompact(deficit.plannedWeeklyMinutes)} weekly plan (-${deficit.deficitMinutes}m behind pace)",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = MaterialTheme.colorScheme.onErrorContainer
                         )
                     }
                 }
@@ -446,7 +446,7 @@ private fun TrendPill(label: String, value: String, isWarning: Boolean = false) 
     Surface(
         shape = MaterialTheme.shapes.small,
         color = if (isWarning) {
-            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f)
+            MaterialTheme.colorScheme.errorContainer
         } else {
             MaterialTheme.colorScheme.surfaceVariant
         }
@@ -455,12 +455,12 @@ private fun TrendPill(label: String, value: String, isWarning: Boolean = false) 
             Text(
                 text = value,
                 style = MaterialTheme.typography.titleMedium,
-                color = if (isWarning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                color = if (isWarning) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface
             )
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = if (isWarning) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }
@@ -818,9 +818,9 @@ private fun ActivityTimelineCard(
                         modifier = Modifier.fillMaxWidth(),
                         shape = MaterialTheme.shapes.medium,
                         color = if (isWarning) {
-                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
+                            MaterialTheme.colorScheme.errorContainer
                         } else {
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                            MaterialTheme.colorScheme.surfaceVariant
                         },
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                     ) {
@@ -836,7 +836,7 @@ private fun ActivityTimelineCard(
                                 Text(
                                     text = item.title,
                                     style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
+                                    color = if (isWarning) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.weight(1f)
                                 )
                                 Surface(
@@ -851,7 +851,7 @@ private fun ActivityTimelineCard(
                                         text = item.source.label,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (item.isVerified) {
-                                            MaterialTheme.colorScheme.primary
+                                            MaterialTheme.colorScheme.onPrimaryContainer
                                         } else {
                                             MaterialTheme.colorScheme.onTertiaryContainer
                                         },
@@ -864,7 +864,7 @@ private fun ActivityTimelineCard(
                             Text(
                                 text = "${item.dateKey} • $durLabel • ${item.subtitle}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (isWarning) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }

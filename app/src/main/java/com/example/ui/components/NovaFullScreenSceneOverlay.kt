@@ -11,6 +11,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -187,7 +188,8 @@ fun NovaFullScreenSceneOverlay(
             ) {
                 Surface(
                     shape = RoundedCornerShape(50),
-                    color = Color.White.copy(alpha = 0.14f)
+                    color = Color(0xFF172838),
+                    border = BorderStroke(1.dp, Color(0xFF476985))
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
@@ -258,9 +260,10 @@ fun NovaFullScreenSceneOverlay(
 
                 DuoTactileButton(
                     onClick = onDismiss,
-                    containerColor = Color.White.copy(alpha = 0.16f),
-                    shadowColor = Color.Black.copy(alpha = 0.25f),
+                    containerColor = Color(0xFF1A2B38),
+                    shadowColor = Color(0xFF0B141C),
                     contentColor = Color.White,
+                    borderColor = Color(0xFF5D7B93),
                     height = 46.dp,
                     modifier = Modifier
                         .fillMaxWidth()

@@ -52,6 +52,12 @@ class WakeAlarmConfigStore(private val context: Context) {
         _configFlow.value = normalized
     }
 
+    fun reloadFromPrefs(): WakeAlarmConfig {
+        val loaded = loadSync()
+        _configFlow.value = loaded
+        return loaded
+    }
+
     fun getSnoozeCount(): Int = prefs.getInt(KEY_SNOOZE_COUNT, 0)
 
     fun setSnoozeCount(count: Int) {
@@ -136,6 +142,7 @@ class WakeAlarmConfigStore(private val context: Context) {
         obj.put("cachedAiMessages", JSONArray(c.cachedAiMessages))
         obj.put("rotationIndex", c.rotationIndex)
         obj.put("nextTriggerEpochMs", c.nextTriggerEpochMs)
+        obj.put("exactScheduleUsed", c.exactScheduleUsed)
         return obj.toString()
     }
 
@@ -187,7 +194,8 @@ class WakeAlarmConfigStore(private val context: Context) {
                 favoriteMessageIds = favs,
                 cachedAiMessages = aiMsgs,
                 rotationIndex = obj.optInt("rotationIndex", 0),
-                nextTriggerEpochMs = obj.optLong("nextTriggerEpochMs", 0L)
+                nextTriggerEpochMs = obj.optLong("nextTriggerEpochMs", 0L),
+                exactScheduleUsed = obj.optBoolean("exactScheduleUsed", false)
             )
         }.getOrDefault(WakeAlarmConfig())
     }

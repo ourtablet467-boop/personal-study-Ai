@@ -241,6 +241,21 @@ fun DuoStatPill(
     containerColor: Color = MaterialTheme.colorScheme.surface,
     modifier: Modifier = Modifier
 ) {
+    val effectiveValueColor = if (containerColor.alpha >= 0.99f) {
+        ensureReadableTextColor(MaterialTheme.colorScheme.onSurface, containerColor, minRatio = 4.5f)
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    val effectiveLabelColor = if (containerColor.alpha >= 0.99f) {
+        ensureReadableTextColor(MaterialTheme.colorScheme.onSurfaceVariant, containerColor, minRatio = 4.5f)
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val effectiveTint = if (containerColor.alpha >= 0.99f) {
+        ensureReadableTextColor(tint, containerColor, minRatio = 3.0f)
+    } else {
+        tint
+    }
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(14.dp),
@@ -255,13 +270,13 @@ fun DuoStatPill(
             Icon(
                 imageVector = icon,
                 contentDescription = label ?: value,
-                tint = tint,
+                tint = effectiveTint,
                 modifier = Modifier.size(18.dp)
             )
             Text(
                 text = value,
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
-                color = MaterialTheme.colorScheme.onSurface,
+                color = effectiveValueColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -269,7 +284,7 @@ fun DuoStatPill(
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = effectiveLabelColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

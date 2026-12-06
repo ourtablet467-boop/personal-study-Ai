@@ -55,6 +55,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.alarm.WakeAlarmConfig
 import com.example.model.ActivityCategory
 import com.example.model.DevicePlatform
 import com.example.model.NotificationIntensity
@@ -99,7 +100,13 @@ fun SettingsScreen(
     onDeleteAppRule: (String) -> Unit,
     onRefreshPermissions: () -> Unit,
     onSignOut: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    wakeAlarmConfig: WakeAlarmConfig = WakeAlarmConfig(),
+    isWakeAlarmAiGenerating: Boolean = false,
+    onUpdateWakeAlarm: (showBanner: Boolean, (WakeAlarmConfig) -> WakeAlarmConfig) -> Unit = { _, _ -> },
+    onToggleFavoriteWakeMessage: (String) -> Unit = {},
+    onGenerateAiWakeMessage: () -> Unit = {},
+    onRemoveCachedAiWakeMessage: (String) -> Unit = {}
 ) {
     val profile = data.profile
 
@@ -384,6 +391,17 @@ fun SettingsScreen(
                     onCheckedChange = { distractionAlertsEnabled = it }
                 )
             }
+
+            // Morning Wake-Up & Ambient Light Routine Alarm
+            WakeAlarmSettingsCard(
+                config = wakeAlarmConfig,
+                hasNotificationPermission = platformStatus.hasNotificationPermission,
+                isGeneratingAiMessage = isWakeAlarmAiGenerating,
+                onUpdateConfig = onUpdateWakeAlarm,
+                onToggleFavoriteMessage = onToggleFavoriteWakeMessage,
+                onGenerateAiMessage = onGenerateAiWakeMessage,
+                onRemoveCachedAiMessage = onRemoveCachedAiWakeMessage
+            )
 
             // Activity Monitoring & Focus Shield
             SproutCard {

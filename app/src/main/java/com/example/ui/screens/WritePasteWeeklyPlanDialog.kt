@@ -74,6 +74,7 @@ import com.example.planner.ParsedTopicSpec
 import com.example.planner.WeeklyPlanDraftParser
 import com.example.planner.WeeklyPlanDraftStore
 import com.example.planner.WeeklyPlanParserConfig
+import com.example.ui.theme.novaColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -86,12 +87,14 @@ fun WritePasteWeeklyPlanDialog(
     defaultDay: DayOfWeekKey,
     language: AppLanguage,
     onDismiss: () -> Unit,
-    onSaveBatch: (List<ParsedSubjectSpec>, List<ParsedTopicSpec>) -> Unit
+    onSaveBatch: (List<ParsedSubjectSpec>, List<ParsedTopicSpec>) -> Unit,
+    onSavePartialKeepOpen: ((List<ParsedSubjectSpec>, List<ParsedTopicSpec>) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val draftStore = remember(context) { WeeklyPlanDraftStore(context.applicationContext) }
+    val nova = MaterialTheme.novaColors
 
     var activeStep by remember { mutableIntStateOf(0) } // 0 = Write/Paste, 1 = Preview & Edit
     var noteValue by remember { mutableStateOf(TextFieldValue("")) }
@@ -100,25 +103,27 @@ fun WritePasteWeeklyPlanDialog(
     var subjectMenuExpanded by remember { mutableStateOf(false) }
     var draftStatusText by remember { mutableStateOf("") }
     var hasLoadedDraft by remember { mutableStateOf(false) }
+    var queuedParts by remember { mutableStateOf<List<String>>(emptyList()) }
 
     val undoStack = remember { mutableStateListOf<TextFieldValue>() }
     var previewBatch by remember { mutableStateOf<ParsedPlanBatch?>(null) }
 
     fun pushUndoAndUpdate(next: TextFieldValue) {
-        val bounded = WeeklyPlanDraftParser.normalizePastedText(next.text)
+        val normalized = WeeklyPlanDraftParser.normalizePastedText(next.text)
         val clampedSelection = TextRange(
-            start = next.selection.start.coerceIn(0, bounded.length),
-            end = next.selection.end.coerceIn(0, bounded.length)
+            start = next.selection.start.coerceIn(0, normalized.length),
+            end = next.selection.end.coerceIn(0, normalized.length)
         )
-        if (noteValue.text != bounded) {
+        if (noteValue.text != normalized) {
             if (undoStack.size >= 25) undoStack.removeAt(0)
             undoStack.add(noteValue)
         }
-        noteValue = TextFieldValue(text = bounded, selection = clampedSelection)
+        noteValue = TextFieldValue(text = normalized, selection = clampedSelection)
     }
 
     LaunchedEffect(userId) {
         val saved = draftStore.loadDraft(userId)
+        queuedParts = saved.queuedParts
         if (saved.text.isNotBlank() && noteValue.text.isBlank()) {
             noteValue = TextFieldValue(
                 text = saved.text,
@@ -131,6 +136,18 @@ fun WritePasteWeeklyPlanDialog(
                 "আগের খসড়া পুনরুদ্ধার করা হয়েছে"
             } else {
                 "Restored saved draft"
+            }
+        } else if (saved.queuedParts.isNotEmpty() && noteValue.text.isBlank()) {
+            val next = draftStore.popNextQueuedPart(userId)
+            val remaining = draftStore.loadQueuedParts(userId)
+            queuedParts = remaining
+            if (!next.isNullOrBlank()) {
+                noteValue = TextFieldValue(text = next, selection = TextRange(next.length))
+                draftStatusText = if (language == AppLanguage.BN) {
+                    "পরবর্তী অংশ লোড করা হয়েছে (${remaining.size} বাকি)"
+                } else {
+                    "Loaded queued part (${remaining.size} remaining)"
+                }
             }
         }
         hasLoadedDraft = true
@@ -148,6 +165,7 @@ fun WritePasteWeeklyPlanDialog(
         }
     }
 
+    val isOversized = noteValue.text.length > WeeklyPlanParserConfig.MAX_DRAFT_CHARS
     val liveParsed = remember(noteValue.text, selectedDefaultDay, defaultSubject, subjects, existingTopics) {
         WeeklyPlanDraftParser.parse(
             rawText = noteValue.text,
@@ -254,17 +272,17 @@ fun WritePasteWeeklyPlanDialog(
                     ) {
                         OutlinedButton(
                             onClick = {
-                                val clipText = clipboard.getText()?.text.orEmpty()
-                                if (clipText.isNotBlank()) {
+                                val rawClip = clipboard.getText()?.text.orEmpty()
+                                val cleanClip = WeeklyPlanDraftParser.normalizePastedText(rawClip)
+                                if (cleanClip.isNotBlank()) {
                                     val sel = noteValue.selection
                                     val start = minOf(sel.start, sel.end).coerceIn(0, noteValue.text.length)
                                     val end = maxOf(sel.start, sel.end).coerceIn(0, noteValue.text.length)
                                     val prefix = noteValue.text.substring(0, start)
                                     val suffix = noteValue.text.substring(end)
                                     val separator = if (prefix.isNotEmpty() && !prefix.endsWith("\n") && start == end) "\n" else ""
-                                    val combined = prefix + separator + clipText + suffix
-                                    val cursorPos = (prefix.length + separator.length + clipText.length)
-                                        .coerceAtMost(WeeklyPlanParserConfig.MAX_DRAFT_CHARS)
+                                    val combined = prefix + separator + cleanClip + suffix
+                                    val cursorPos = prefix.length + separator.length + cleanClip.length
                                     pushUndoAndUpdate(TextFieldValue(combined, TextRange(cursorPos)))
                                 }
                             },
@@ -326,8 +344,8 @@ fun WritePasteWeeklyPlanDialog(
                             )
                         },
                         singleLine = false,
-                        minLines = 6,
-                        maxLines = 12,
+                        minLines = 4,
+                        maxLines = 8,
                         keyboardOptions = KeyboardOptions(
                             capitalization = KeyboardCapitalization.Sentences,
                             imeAction = ImeAction.Default
@@ -341,13 +359,125 @@ fun WritePasteWeeklyPlanDialog(
                                     text = "${liveParsed.activeTopicCount} topics • ${liveParsed.activeNewSubjectCount} new subjects detected",
                                     color = MaterialTheme.colorScheme.primary
                                 )
-                                Text("${noteValue.text.length} / ${WeeklyPlanParserConfig.MAX_DRAFT_CHARS}")
+                                Text(
+                                    text = "${noteValue.text.length} / ${WeeklyPlanParserConfig.MAX_DRAFT_CHARS}",
+                                    color = if (isOversized) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontWeight = if (isOversized) FontWeight.Bold else FontWeight.Normal
+                                )
                             }
                         },
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("quick_keep_plan_input")
                     )
+
+                    if (isOversized) {
+                        val safeChunks = remember(noteValue.text) {
+                            WeeklyPlanDraftParser.splitDraftIntoSafeChunks(noteValue.text)
+                        }
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("oversized_plan_warning_banner"),
+                            shape = RoundedCornerShape(14.dp),
+                            color = nova.goldSoft,
+                            border = BorderStroke(1.5.dp, nova.goldAccent)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = nova.onGoldSoft)
+                                    Text(
+                                        text = if (language == AppLanguage.BN) {
+                                            "বড় নোট (${noteValue.text.length} অক্ষর): কোনো লেখা কাটা হয়নি। ${safeChunks.size}টি নিরাপদ অংশে ভাগ করে সেভ করুন।"
+                                        } else {
+                                            "Large paste kept intact (${noteValue.text.length} chars, recommended max ${WeeklyPlanParserConfig.MAX_DRAFT_CHARS}). Split cleanly into ${safeChunks.size} safe drafts without losing any topic:"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = nova.onGoldSoft
+                                    )
+                                }
+                                Button(
+                                    onClick = {
+                                        if (safeChunks.size > 1) {
+                                            val first = safeChunks.first()
+                                            val rest = safeChunks.drop(1)
+                                            pushUndoAndUpdate(TextFieldValue(first, TextRange(first.length)))
+                                            queuedParts = rest
+                                            scope.launch {
+                                                draftStore.saveQueuedParts(userId, rest)
+                                            }
+                                            draftStatusText = "Split into ${safeChunks.size} parts (${rest.size} queued)"
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("split_oversized_plan_button")
+                                ) {
+                                    Text(if (language == AppLanguage.BN) "নিরাপদ অংশে ভাগ করুন" else "Split into ${safeChunks.size} Safe Drafts")
+                                }
+                            }
+                        }
+                    }
+
+                    if (queuedParts.isNotEmpty()) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("queued_plan_parts_banner"),
+                            shape = RoundedCornerShape(14.dp),
+                            color = nova.skySoft,
+                            border = BorderStroke(1.dp, nova.skyAccent)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "${queuedParts.size} split part(s) queued safely",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = nova.onSkySoft,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    TextButton(
+                                        onClick = {
+                                            scope.launch {
+                                                val next = draftStore.popNextQueuedPart(userId)
+                                                val remaining = draftStore.loadQueuedParts(userId)
+                                                queuedParts = remaining
+                                                if (!next.isNullOrBlank()) {
+                                                    pushUndoAndUpdate(TextFieldValue(next, TextRange(next.length)))
+                                                    previewBatch = null
+                                                    draftStatusText = "Loaded queued part (${remaining.size} left)"
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("load_next_queued_plan_button")
+                                    ) {
+                                        Text("Load Next", color = nova.onSkySoft, fontWeight = FontWeight.Bold)
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            queuedParts = emptyList()
+                                            scope.launch { draftStore.clearQueue(userId) }
+                                        },
+                                        modifier = Modifier.testTag("discard_queued_plan_button")
+                                    ) {
+                                        Text("Clear Queue", color = nova.onSkySoft)
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -568,17 +698,51 @@ fun WritePasteWeeklyPlanDialog(
 
                 Button(
                     onClick = {
-                        scope.launch {
-                            draftStore.clearDraft(userId)
+                        if (queuedParts.isNotEmpty() && onSavePartialKeepOpen != null) {
+                            onSavePartialKeepOpen(newSubjectsToSave, topicSpecs)
+                            scope.launch {
+                                val next = draftStore.popNextQueuedPart(userId)
+                                val remaining = draftStore.loadQueuedParts(userId)
+                                queuedParts = remaining
+                                if (!next.isNullOrBlank()) {
+                                    undoStack.clear()
+                                    noteValue = TextFieldValue(next, TextRange(next.length))
+                                    draftStore.saveDraft(userId, next, selectedDefaultDay.name)
+                                    previewBatch = null
+                                    activeStep = 0
+                                    draftStatusText = "Saved batch! Loaded next part (${remaining.size} queued)"
+                                } else {
+                                    draftStore.clearDraft(userId)
+                                }
+                            }
+                        } else {
+                            scope.launch {
+                                if (queuedParts.isNotEmpty()) {
+                                    val next = draftStore.popNextQueuedPart(userId)
+                                    if (!next.isNullOrBlank()) {
+                                        draftStore.saveDraft(userId, next, selectedDefaultDay.name)
+                                    } else {
+                                        draftStore.clearDraft(userId)
+                                    }
+                                } else {
+                                    draftStore.clearDraft(userId)
+                                }
+                            }
+                            onSaveBatch(newSubjectsToSave, topicSpecs)
                         }
-                        onSaveBatch(newSubjectsToSave, topicSpecs)
                     },
                     enabled = newSubjectsToSave.isNotEmpty() || topicSpecs.isNotEmpty(),
                     modifier = Modifier.testTag("confirm_save_parsed_plan_button")
                 ) {
                     Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Save ${topicSpecs.size} Topics")
+                    Text(
+                        if (queuedParts.isNotEmpty() && onSavePartialKeepOpen != null) {
+                            "Save ${topicSpecs.size} & Next Part"
+                        } else {
+                            "Save ${topicSpecs.size} Topics"
+                        }
+                    )
                 }
             }
         },
@@ -690,6 +854,9 @@ private fun ParsedTopicEditCard(
                     )
                 },
                 label = { Text("Topic") },
+                supportingText = if (draft.topicTitle.length >= 90) {
+                    { Text("${draft.topicTitle.length} / 120 chars") }
+                } else null,
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )

@@ -1,5 +1,6 @@
 package com.example.viewmodel
 
+import android.content.Context
 import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.ViewModel
@@ -8,6 +9,9 @@ import com.example.ai.AiGuardPolicy
 import com.example.ai.AiGuardSnapshot
 import com.example.ai.AiUsageGuard
 import com.example.ai.SproutAiService
+import com.example.alarm.WakeAlarmConfig
+import com.example.alarm.WakeAlarmConfigStore
+import com.example.alarm.WakeAlarmScheduler
 import com.example.core.DateUtils
 import com.example.core.FocusTimerPersistence
 import com.example.core.FullProgressAnalytics
@@ -58,6 +62,8 @@ import com.example.monitoring.LocalAppUsageSummary
 import com.example.monitoring.UsageMonitorSnapshot
 import com.example.notifications.NotificationPreferencesCache
 import com.example.notifications.NovaNotificationType
+import com.example.planner.ParsedSubjectSpec
+import com.example.planner.ParsedTopicSpec
 import com.example.shield.FocusShieldStatusMode
 import com.example.ui.components.NovaAnimState
 import com.example.ui.components.NovaAppEvent
@@ -66,6 +72,7 @@ import com.example.ui.components.NovaReactionResolver
 import com.example.ui.components.NovaReactionState
 import com.example.ui.components.NovaSceneType
 import com.example.ui.components.toCompanionMood
+import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.CancellationException
@@ -175,7 +182,9 @@ class StudyViewModel(
     private val academicRepo: AcademicMemoryRepository? = null,
     private val academicCache: LocalAcademicCache? = null,
     private val pseudoRivalRepo: PseudoRivalRepository? = null,
-    private val pseudoRivalCache: LocalPseudoRivalCache? = null
+    private val pseudoRivalCache: LocalPseudoRivalCache? = null,
+    private val wakeAlarmStore: WakeAlarmConfigStore? = null,
+    private val wakeAlarmDb: FirebaseFirestore? = null
 ) : ViewModel() {
 
     companion object {
@@ -395,6 +404,12 @@ class StudyViewModel(
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
             initialValue = emptyList()
         )
+
+    private val _fallbackWakeAlarm = MutableStateFlow(WakeAlarmConfig())
+    val wakeAlarmState: StateFlow<WakeAlarmConfig> = wakeAlarmStore?.configFlow ?: _fallbackWakeAlarm.asStateFlow()
+
+    private val _wakeAlarmAiGenerating = MutableStateFlow(false)
+    val wakeAlarmAiGenerating: StateFlow<Boolean> = _wakeAlarmAiGenerating.asStateFlow()
 
     private var timerJob: Job? = null
     private var transientReactionJob: Job? = null
@@ -1365,6 +1380,60 @@ class StudyViewModel(
         }
     }
 
+    fun saveParsedWeeklyPlan(
+        newSubjects: List<ParsedSubjectSpec>,
+        topics: List<ParsedTopicSpec>,
+        existingSubjects: List<StudySubject>
+    ) {
+        if (newSubjects.isEmpty() && topics.isEmpty()) return
+        viewModelScope.launch {
+            val subjectIdByNormName = existingSubjects
+                .associate { it.name.trim().lowercase() to it.id }
+                .toMutableMap()
+
+            var createdSubjectsCount = 0
+            for (spec in newSubjects) {
+                val key = spec.name.trim().lowercase()
+                if (key.isBlank() || key in subjectIdByNormName) continue
+                val res = repository.addSubject(
+                    name = spec.name,
+                    colorIndex = spec.colorIndex,
+                    weeklyTargetHours = spec.weeklyTargetHours,
+                    plannedDays = spec.plannedDays
+                )
+                val newId = res.getOrNull()
+                if (!newId.isNullOrBlank()) {
+                    subjectIdByNormName[key] = newId
+                    createdSubjectsCount++
+                }
+            }
+
+            var createdTopicsCount = 0
+            for (topic in topics) {
+                val resolvedSubjectId = topic.existingSubjectId?.takeIf { it.isNotBlank() }
+                    ?: subjectIdByNormName[topic.subjectName.trim().lowercase()]
+                    ?: continue
+                val res = repository.addTopic(
+                    subjectId = resolvedSubjectId,
+                    chapterTitle = topic.chapterTitle,
+                    topicTitle = topic.topicTitle,
+                    dayOfWeek = topic.dayOfWeek,
+                    estimatedMinutes = topic.estimatedMinutes
+                )
+                if (res.isSuccess) {
+                    createdTopicsCount++
+                }
+            }
+
+            if (createdSubjectsCount > 0 || createdTopicsCount > 0) {
+                emitNovaEvent(NovaAppEvent.WEEKLY_PLAN_SAVED)
+                _actionBanner.value = "Saved $createdSubjectsCount subjects & $createdTopicsCount topics."
+            } else {
+                _actionBanner.value = "Could not save parsed weekly plan."
+            }
+        }
+    }
+
     fun toggleTopicCompleted(topic: StudyTopic) {
         val nextCompleted = !topic.completed
         viewModelScope.launch {
@@ -1773,6 +1842,111 @@ class StudyViewModel(
                 "Added $added sample AI competitors."
             } else {
                 "Sample AI competitors are already in your room."
+            }
+        }
+    }
+
+    // --- PART 2 Wake-Up Alarm Settings, Lifecycle Sync & Cached AI Messages ---
+
+    fun syncWakeAlarmOnResume(context: Context) {
+        val store = wakeAlarmStore ?: return
+        val current = store.reloadFromPrefs()
+        if (current.enabled) {
+            WakeAlarmScheduler.syncAndPersist(context, store, current)
+        }
+    }
+
+    fun updateWakeAlarmConfig(
+        context: Context,
+        showSavedBanner: Boolean = false,
+        transform: (WakeAlarmConfig) -> WakeAlarmConfig
+    ) {
+        val store = wakeAlarmStore
+        val current = store?.loadSync() ?: _fallbackWakeAlarm.value
+        val updated = transform(current).copy(primaryDeviceId = deviceId)
+        if (store != null) {
+            store.saveSync(updated)
+            val res = WakeAlarmScheduler.syncAndPersist(context, store, updated)
+            if (showSavedBanner) {
+                _actionBanner.value = when {
+                    !updated.enabled -> "Wake alarm disabled."
+                    res.exactUsed -> "Exact wake alarm scheduled for ${updated.formattedTime()}."
+                    else -> "Inexact wake alarm scheduled (grant Exact Alarm access for precise timing)."
+                }
+            }
+            val db = wakeAlarmDb
+            if (db != null) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    store.syncToFirestore(db, store.loadSync())
+                }
+            }
+        } else {
+            _fallbackWakeAlarm.value = updated
+        }
+    }
+
+    fun toggleFavoriteWakeMessage(messageId: String) {
+        val store = wakeAlarmStore ?: return
+        val current = store.loadSync()
+        val nextFavs = if (messageId in current.favoriteMessageIds) {
+            current.favoriteMessageIds - messageId
+        } else {
+            current.favoriteMessageIds + messageId
+        }
+        store.saveSync(current.copy(favoriteMessageIds = nextFavs))
+    }
+
+    fun removeCachedAiWakeMessage(messageText: String) {
+        val store = wakeAlarmStore ?: return
+        val current = store.loadSync()
+        val nextList = current.cachedAiMessages.filterNot { it == messageText }
+        store.saveSync(current.copy(cachedAiMessages = nextList))
+    }
+
+    fun generateAiWakeMessage(data: StudyDashboardData) {
+        val store = wakeAlarmStore ?: return
+        if (_wakeAlarmAiGenerating.value) return
+        viewModelScope.launch {
+            val current = store.loadSync()
+            val guard = aiGuard
+            val dailyCap = data.profile.aiDailyCallLimit.toInt().coerceIn(5, 60)
+            val guardCheck = guard?.checkAllowed(
+                featureKey = "chat",
+                dailyLimit = dailyCap
+            )
+            if (guardCheck != null && guardCheck.isFailure) {
+                _actionBanner.value = guardCheck.exceptionOrNull()?.localizedMessage ?: "AI wake message cooling down."
+                return@launch
+            }
+            _wakeAlarmAiGenerating.value = true
+            try {
+                val contextText = formatAcademicContextSummary(data)
+                val generated = aiService.generateWakeAlarmMessage(
+                    academicContext = contextText,
+                    style = current.style,
+                    language = current.language,
+                    companionName = data.profile.companionName.ifBlank { "NOVA" }
+                )
+                if (generated.isNotBlank()) {
+                    guard?.recordSuccess("chat")
+                    if (guard != null) {
+                        _aiGuardSnapshot.value = guard.snapshot(dailyCap)
+                    }
+                    val latest = store.loadSync()
+                    val merged = (listOf(generated) + latest.cachedAiMessages)
+                        .distinct()
+                        .take(12)
+                    store.saveSync(latest.copy(cachedAiMessages = merged))
+                    _actionBanner.value = "Generated and cached wake message locally."
+                } else {
+                    _actionBanner.value = "Could not generate message; try again."
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _actionBanner.value = "AI wake message unavailable right now — offline library active."
+            } finally {
+                _wakeAlarmAiGenerating.value = false
             }
         }
     }

@@ -84,15 +84,70 @@ object WeeklyPlanDraftParser {
     )
 
     fun normalizePastedText(raw: String): String {
-        val unified = raw
+        return raw
             .replace("\r\n", "\n")
             .replace("\r", "\n")
             .replace("\u00A0", " ")
-        return if (unified.length > WeeklyPlanParserConfig.MAX_DRAFT_CHARS) {
-            unified.take(WeeklyPlanParserConfig.MAX_DRAFT_CHARS)
-        } else {
-            unified
+    }
+
+    fun exceedsRecommendedDraftLimit(
+        rawText: String,
+        maxChars: Int = WeeklyPlanParserConfig.MAX_DRAFT_CHARS
+    ): Boolean = normalizePastedText(rawText).length > maxChars
+
+    /**
+     * Losslessly splits an oversized pasted plan into multiple drafts each <= [maxChunkChars],
+     * breaking cleanly on line boundaries (and word/char boundaries only if a single line exceeds
+     * [maxChunkChars]) so zero topics or lines are silently dropped.
+     */
+    fun splitDraftIntoSafeChunks(
+        rawText: String,
+        maxChunkChars: Int = WeeklyPlanParserConfig.MAX_DRAFT_CHARS
+    ): List<String> {
+        val safeLimit = maxChunkChars.coerceAtLeast(100)
+        val normalized = normalizePastedText(rawText)
+        if (normalized.isEmpty()) return emptyList()
+        if (normalized.length <= safeLimit) return listOf(normalized)
+
+        val chunks = mutableListOf<String>()
+        val current = StringBuilder()
+
+        fun flushCurrent() {
+            if (current.isNotEmpty()) {
+                chunks += current.toString()
+                current.clear()
+            }
         }
+
+        val lines = normalized.split('\n')
+        for (line in lines) {
+            if (line.length > safeLimit) {
+                flushCurrent()
+                var offset = 0
+                while (offset < line.length) {
+                    val end = (offset + safeLimit).coerceAtMost(line.length)
+                    var splitAt = end
+                    if (end < line.length) {
+                        val lastSpace = line.lastIndexOf(' ', startIndex = end - 1)
+                        if (lastSpace > offset + safeLimit / 2) {
+                            splitAt = lastSpace + 1
+                        }
+                    }
+                    chunks += line.substring(offset, splitAt)
+                    offset = splitAt
+                }
+                continue
+            }
+
+            val sepLen = if (current.isEmpty()) 0 else 1
+            if (current.length + sepLen + line.length > safeLimit) {
+                flushCurrent()
+            }
+            if (current.isNotEmpty()) current.append('\n')
+            current.append(line)
+        }
+        flushCurrent()
+        return chunks
     }
 
     fun parse(
@@ -301,17 +356,18 @@ object WeeklyPlanDraftParser {
 
     private fun stripDurationAndDayTokens(text: String, removeDay: Boolean): String {
         var cleaned = convertBanglaDigitsPreservingNonDigits(text)
-        // Remove trailing or parenthesized duration hints cleanly
-        cleaned = cleaned
-            .replace(Regex("""\(\s*\d+(?:\.\d+)?\s*(?:hr|hrs|hour|hours|h|min|mins|minute|minutes|m|মি\.?|মিনিট|ঘণ্টা|ঘন্টা)\s*\)""", RegexOption.IGNORE_CASE), " ")
-            .replace(Regex("""(?:[-–|,]\s*)?\d+(?:\.\d+)?\s*(?:hr|hrs|hour|hours|h|min|mins|minute|minutes|m|মি\.?|মিনিট|ঘণ্টা|ঘন্টা)\s*$""", RegexOption.IGNORE_CASE), " ")
         if (removeDay) {
             for ((regex, _) in dayTokenMap) {
-                cleaned = cleaned.replace(Regex("""\(\s*${regex.pattern}\s*\)""", RegexOption.IGNORE_CASE), " ")
-                cleaned = cleaned.replace(Regex("""(?:^|[-–|,]\s*)(?:${regex.pattern})\s*$""", RegexOption.IGNORE_CASE), " ")
-                cleaned = cleaned.replace(Regex("""^(?:${regex.pattern})\s*[:\-–|]\s*""", RegexOption.IGNORE_CASE), "")
+                val grouped = "(?:${regex.pattern})"
+                cleaned = cleaned.replace(Regex("""\(\s*$grouped\s*\)""", RegexOption.IGNORE_CASE), " ")
+                cleaned = cleaned.replace(Regex("""(?:^|[-–|,]\s*)$grouped\s*$""", RegexOption.IGNORE_CASE), " ")
+                cleaned = cleaned.replace(Regex("""^$grouped\s*[:\-–|]\s*""", RegexOption.IGNORE_CASE), "")
             }
         }
+        // Remove parenthesized or trailing duration hints after day suffixes are stripped
+        cleaned = cleaned
+            .replace(Regex("""\(\s*\d+(?:\.\d+)?\s*(?:hr|hrs|hour|hours|h|min|mins|minute|minutes|m|মি\.?|মিনিট|ঘণ্টা|ঘন্টা)\s*\)""", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("""(?:[-–|,]\s*)?\b\d+(?:\.\d+)?\s*(?:hr|hrs|hour|hours|h|min|mins|minute|minutes|m|মি\.?|মিনিট|ঘণ্টা|ঘন্টা)\s*$""", RegexOption.IGNORE_CASE), " ")
         return cleaned.replace(Regex("""\s+"""), " ").trim().trim('-', '|', ',')
     }
 

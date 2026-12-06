@@ -1,12 +1,14 @@
 package com.example.alarm
 
 import android.app.AlarmManager
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import com.example.MainActivity
 import com.example.model.DayOfWeekKey
 import java.util.Calendar
 
@@ -20,8 +22,12 @@ object WakeAlarmScheduler {
 
     private const val REQ_PRIMARY_ALARM = 7401
     private const val REQ_SNOOZE_ALARM = 7402
+    const val ACTION_TRIGGER_ALARM = "com.example.action.NOVA_WAKE_ALARM"
+    const val ACTION_DISMISS_ALARM = "com.example.action.NOVA_WAKE_DISMISS"
+    const val ACTION_SNOOZE_ALARM = "com.example.action.NOVA_WAKE_SNOOZE"
     const val EXTRA_IS_SNOOZE = "extra_is_snooze"
     const val EXTRA_ALARM_LABEL = "extra_alarm_label"
+    const val EXTRA_OPEN_ALARM_SETTINGS = "extra_open_alarm_settings"
 
     fun canScheduleExactAlarms(context: Context): Boolean {
         val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return false
@@ -79,37 +85,61 @@ object WakeAlarmScheduler {
         am.cancel(pi)
 
         if (!config.enabled) {
+            am.cancel(alarmPendingIntent(context, REQ_SNOOZE_ALARM, isSnooze = true, label = config.label))
+            dismissActiveNotification(context)
             return WakeAlarmScheduleResult(scheduled = false, exactUsed = false, triggerAtEpochMs = 0L)
         }
 
         val triggerAt = computeNextTriggerMillis(config)
-        val exactAllowed = canScheduleExactAlarms(context)
-        if (exactAllowed) {
-            runCatching {
+        var exactActuallyUsed = false
+        if (canScheduleExactAlarms(context)) {
+            val exactAttempt = runCatching {
                 val showIntent = PendingIntent.getActivity(
                     context,
                     7400,
-                    Intent(context, WakeAlarmActivity::class.java),
+                    Intent(context, MainActivity::class.java).apply {
+                        putExtra(EXTRA_OPEN_ALARM_SETTINGS, true)
+                    },
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
                 am.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAt, showIntent), pi)
-            }.onFailure {
+            }
+            if (exactAttempt.isSuccess) {
+                exactActuallyUsed = true
+            } else {
                 am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
             }
         } else {
             am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
         }
+
         return WakeAlarmScheduleResult(
             scheduled = true,
-            exactUsed = exactAllowed,
+            exactUsed = exactActuallyUsed,
             triggerAtEpochMs = triggerAt
         )
+    }
+
+    fun syncAndPersist(
+        context: Context,
+        store: WakeAlarmConfigStore,
+        config: WakeAlarmConfig = store.loadSync()
+    ): WakeAlarmScheduleResult {
+        val res = syncSchedule(context, config)
+        store.saveSync(
+            config.copy(
+                nextTriggerEpochMs = if (res.scheduled) res.triggerAtEpochMs else 0L,
+                exactScheduleUsed = res.scheduled && res.exactUsed
+            )
+        )
+        return res
     }
 
     fun scheduleSnooze(context: Context, snoozeMinutes: Int, label: String): Long {
         val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return 0L
         val triggerAt = System.currentTimeMillis() + snoozeMinutes.coerceIn(1, 30) * 60_000L
         val pi = alarmPendingIntent(context, REQ_SNOOZE_ALARM, isSnooze = true, label = label)
+        am.cancel(pi)
         if (canScheduleExactAlarms(context)) {
             runCatching {
                 am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
@@ -126,6 +156,12 @@ object WakeAlarmScheduler {
         val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         am.cancel(alarmPendingIntent(context, REQ_PRIMARY_ALARM, isSnooze = false, label = ""))
         am.cancel(alarmPendingIntent(context, REQ_SNOOZE_ALARM, isSnooze = true, label = ""))
+        dismissActiveNotification(context)
+    }
+
+    fun dismissActiveNotification(context: Context) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        nm.cancel(WakeAlarmReceiver.NOTIF_ID)
     }
 
     private fun alarmPendingIntent(
@@ -135,7 +171,7 @@ object WakeAlarmScheduler {
         label: String
     ): PendingIntent {
         val intent = Intent(context, WakeAlarmReceiver::class.java).apply {
-            action = "com.example.action.NOVA_WAKE_ALARM"
+            action = ACTION_TRIGGER_ALARM
             putExtra(EXTRA_IS_SNOOZE, isSnooze)
             putExtra(EXTRA_ALARM_LABEL, label)
         }

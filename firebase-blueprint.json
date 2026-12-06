@@ -251,6 +251,90 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "examTitle", "subjectName", "examDateKey", "marks", "maxMarks", "grade", "topicNotes", "source", "createdAt", "updatedAt"]
+    },
+    "PseudoRivalProfile": {
+      "title": "PseudoRivalProfile",
+      "description": "User-owned simulated AI study competitor profile with human-bounded schedule parameters.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "nickname": { "type": "string" },
+        "avatarStyle": { "type": "string", "enum": ["CYBER_OWL", "EMERALD_SCHOLAR", "SKY_NAVIGATOR", "AMBER_LANTERN", "VIOLET_COSMOS", "CORAL_SPRINTER"] },
+        "colorThemeIndex": { "type": "integer" },
+        "bio": { "type": "string" },
+        "academicLevel": { "type": "string" },
+        "examYear": { "type": "integer" },
+        "academicGroup": { "type": "string" },
+        "subjectsCsv": { "type": "string" },
+        "strongSubjectsCsv": { "type": "string" },
+        "weakSubjectsCsv": { "type": "string" },
+        "goalNote": { "type": "string" },
+        "preset": { "type": "string", "enum": ["THE_CONSISTENT_ONE", "THE_DEEP_WORKER", "THE_SCIENCE_SPECIALIST", "THE_BALANCED_SCHOLAR", "THE_UNPREDICTABLE_COMPETITOR"] },
+        "difficulty": { "type": "string", "enum": ["EASY", "MODERATE", "COMPETITIVE", "VERY_COMPETITIVE"] },
+        "dailyTargetMinMin": { "type": "integer" },
+        "dailyTargetMaxMin": { "type": "integer" },
+        "weeklyTargetHours": { "type": "integer" },
+        "preferredStudyWindow": { "type": "string", "enum": ["MORNING", "AFTERNOON", "EVENING", "LATE_NIGHT", "MIXED"] },
+        "sessionMinMinutes": { "type": "integer" },
+        "sessionMaxMinutes": { "type": "integer" },
+        "breakMinutes": { "type": "integer" },
+        "dailySessionsMin": { "type": "integer" },
+        "dailySessionsMax": { "type": "integer" },
+        "restDayKey": { "type": "string", "enum": ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"] },
+        "consistencyPercent": { "type": "integer" },
+        "variabilityPercent": { "type": "integer" },
+        "paused": { "type": "boolean" },
+        "archived": { "type": "boolean" },
+        "historyResetEpochMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "displayName", "nickname", "avatarStyle", "colorThemeIndex", "bio",
+        "academicLevel", "examYear", "academicGroup", "subjectsCsv", "strongSubjectsCsv",
+        "weakSubjectsCsv", "goalNote", "preset", "difficulty", "dailyTargetMinMin",
+        "dailyTargetMaxMin", "weeklyTargetHours", "preferredStudyWindow", "sessionMinMinutes",
+        "sessionMaxMinutes", "breakMinutes", "dailySessionsMin", "dailySessionsMax",
+        "restDayKey", "consistencyPercent", "variabilityPercent", "paused", "archived",
+        "historyResetEpochMs", "createdAt", "updatedAt"
+      ]
+    },
+    "WakeAlarmConfig": {
+      "title": "WakeAlarmConfig",
+      "description": "Morning study wake-up alarm and 10-minute ambient light confirmation routine settings.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "alarmId": { "type": "string" },
+        "enabled": { "type": "boolean" },
+        "hour": { "type": "integer" },
+        "minute": { "type": "integer" },
+        "repeatDays": { "type": "array" },
+        "label": { "type": "string" },
+        "style": { "type": "string", "enum": ["CALM", "MOTIVATING", "DIRECT", "PLAYFUL", "FIRM"] },
+        "language": { "type": "string", "enum": ["EN", "BN"] },
+        "vibrationEnabled": { "type": "boolean" },
+        "lightRoutineEnabled": { "type": "boolean" },
+        "lightThresholdLux": { "type": "number" },
+        "lightRoutineMinutes": { "type": "integer" },
+        "musicEnabled": { "type": "boolean" },
+        "musicTrack": { "type": "string", "enum": ["SOFT_PIANO", "WARM_PAD", "DAWN_CHIMES", "SILENT"] },
+        "musicVolumePercent": { "type": "integer" },
+        "snoozeMinutes": { "type": "integer" },
+        "maxSnoozes": { "type": "integer" },
+        "primaryDeviceId": { "type": "string" },
+        "customMessage": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "alarmId", "enabled", "hour", "minute", "repeatDays", "label",
+        "style", "language", "vibrationEnabled", "lightRoutineEnabled", "lightThresholdLux",
+        "lightRoutineMinutes", "musicEnabled", "musicTrack", "musicVolumePercent",
+        "snoozeMinutes", "maxSnoozes", "primaryDeviceId", "customMessage",
+        "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -301,6 +385,14 @@
     "/users/{userId}/academicRecords/{recordId}": {
       "schema": { "$ref": "#/entities/AcademicRecord" },
       "description": "Exam scores, grades, and topic reflection records."
+    },
+    "/users/{userId}/pseudoRivals/{rivalId}": {
+      "schema": { "$ref": "#/entities/PseudoRivalProfile" },
+      "description": "Private AI-simulated pseudo rivals scoped to the owning user."
+    },
+    "/users/{userId}/wakeAlarms/{alarmId}": {
+      "schema": { "$ref": "#/entities/WakeAlarmConfig" },
+      "description": "Wake-up alarm and morning light routine configuration."
     }
   }
 }

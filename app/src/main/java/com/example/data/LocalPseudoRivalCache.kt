@@ -6,14 +6,13 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.PseudoRivalProfile
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
+import org.json.JSONArray
+import org.json.JSONObject
 
 private val Context.rivalsLocalDataStore by preferencesDataStore(name = "nova_pseudo_rivals_cache")
 
-@Serializable
 data class LocalPseudoRivalDto(
     val id: String = "",
     val userId: String = "",
@@ -81,6 +80,40 @@ data class LocalPseudoRivalDto(
         historyResetEpochMs = historyResetEpochMs
     )
 
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("userId", userId)
+        put("displayName", displayName)
+        put("nickname", nickname)
+        put("avatarStyle", avatarStyle)
+        put("colorThemeIndex", colorThemeIndex)
+        put("bio", bio)
+        put("academicLevel", academicLevel)
+        put("examYear", examYear)
+        put("academicGroup", academicGroup)
+        put("subjectsCsv", subjectsCsv)
+        put("strongSubjectsCsv", strongSubjectsCsv)
+        put("weakSubjectsCsv", weakSubjectsCsv)
+        put("goalNote", goalNote)
+        put("preset", preset)
+        put("difficulty", difficulty)
+        put("dailyTargetMinMin", dailyTargetMinMin)
+        put("dailyTargetMaxMin", dailyTargetMaxMin)
+        put("weeklyTargetHours", weeklyTargetHours)
+        put("preferredStudyWindow", preferredStudyWindow)
+        put("sessionMinMinutes", sessionMinMinutes)
+        put("sessionMaxMinutes", sessionMaxMinutes)
+        put("breakMinutes", breakMinutes)
+        put("dailySessionsMin", dailySessionsMin)
+        put("dailySessionsMax", dailySessionsMax)
+        put("restDayKey", restDayKey)
+        put("consistencyPercent", consistencyPercent)
+        put("variabilityPercent", variabilityPercent)
+        put("paused", paused)
+        put("archived", archived)
+        put("historyResetEpochMs", historyResetEpochMs)
+    }
+
     companion object {
         fun fromModel(m: PseudoRivalProfile): LocalPseudoRivalDto = LocalPseudoRivalDto(
             id = m.id,
@@ -115,25 +148,71 @@ data class LocalPseudoRivalDto(
             archived = m.archived,
             historyResetEpochMs = m.historyResetEpochMs
         )
+
+        fun fromJson(obj: JSONObject): LocalPseudoRivalDto = LocalPseudoRivalDto(
+            id = obj.optString("id", ""),
+            userId = obj.optString("userId", ""),
+            displayName = obj.optString("displayName", ""),
+            nickname = obj.optString("nickname", ""),
+            avatarStyle = obj.optString("avatarStyle", "EMERALD_SCHOLAR"),
+            colorThemeIndex = obj.optLong("colorThemeIndex", 0L),
+            bio = obj.optString("bio", ""),
+            academicLevel = obj.optString("academicLevel", "HSC"),
+            examYear = obj.optLong("examYear", 2027L),
+            academicGroup = obj.optString("academicGroup", "Science"),
+            subjectsCsv = obj.optString("subjectsCsv", "Physics, Chemistry, Higher Math, Biology"),
+            strongSubjectsCsv = obj.optString("strongSubjectsCsv", ""),
+            weakSubjectsCsv = obj.optString("weakSubjectsCsv", ""),
+            goalNote = obj.optString("goalNote", ""),
+            preset = obj.optString("preset", "THE_BALANCED_SCHOLAR"),
+            difficulty = obj.optString("difficulty", "MODERATE"),
+            dailyTargetMinMin = obj.optLong("dailyTargetMinMin", 150L),
+            dailyTargetMaxMin = obj.optLong("dailyTargetMaxMin", 240L),
+            weeklyTargetHours = obj.optLong("weeklyTargetHours", 18L),
+            preferredStudyWindow = obj.optString("preferredStudyWindow", "MIXED"),
+            sessionMinMinutes = obj.optLong("sessionMinMinutes", 35L),
+            sessionMaxMinutes = obj.optLong("sessionMaxMinutes", 55L),
+            breakMinutes = obj.optLong("breakMinutes", 10L),
+            dailySessionsMin = obj.optLong("dailySessionsMin", 3L),
+            dailySessionsMax = obj.optLong("dailySessionsMax", 5L),
+            restDayKey = obj.optString("restDayKey", "FRI"),
+            consistencyPercent = obj.optLong("consistencyPercent", 76L),
+            variabilityPercent = obj.optLong("variabilityPercent", 20L),
+            paused = obj.optBoolean("paused", false),
+            archived = obj.optBoolean("archived", false),
+            historyResetEpochMs = obj.optLong("historyResetEpochMs", 0L)
+        )
     }
 }
 
 class LocalPseudoRivalCache(private val context: Context) {
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private fun keyFor(userId: String) = stringPreferencesKey("pseudo_rivals_${userId.ifBlank { "default" }}")
 
     fun observeRivals(userId: String): Flow<List<PseudoRivalProfile>> =
-        context.rivalsLocalDataStore.data.map { prefs ->
-            val raw = prefs[keyFor(userId)].orEmpty()
-            if (raw.isBlank()) emptyList()
-            else runCatching {
-                json.decodeFromString<List<LocalPseudoRivalDto>>(raw).map { it.toModel() }
-            }.getOrDefault(emptyList())
-        }
+        context.rivalsLocalDataStore.data
+            .catch { emit(androidx.datastore.preferences.core.emptyPreferences()) }
+            .map { prefs ->
+                val raw = prefs[keyFor(userId)].orEmpty()
+                if (raw.isBlank()) {
+                    emptyList()
+                } else {
+                    runCatching {
+                        val arr = JSONArray(raw)
+                        buildList {
+                            for (i in 0 until arr.length()) {
+                                add(LocalPseudoRivalDto.fromJson(arr.getJSONObject(i)).toModel())
+                            }
+                        }
+                    }.getOrDefault(emptyList())
+                }
+            }
 
     suspend fun saveRivals(userId: String, list: List<PseudoRivalProfile>) {
-        val dtos = list.map { LocalPseudoRivalDto.fromModel(it) }
-        val encoded = json.encodeToString(dtos)
+        val arr = JSONArray()
+        list.forEach { item ->
+            arr.put(LocalPseudoRivalDto.fromModel(item).toJson())
+        }
+        val encoded = arr.toString()
         context.rivalsLocalDataStore.edit { prefs ->
             prefs[keyFor(userId)] = encoded
         }

@@ -295,20 +295,29 @@ fun ReadingRoomDeskCard(
                         }
                     }
 
-                    // Desk lamp icon indicator
-                    Icon(
-                        imageVector = Icons.Rounded.Lightbulb,
-                        contentDescription = if (isStudying) "Desk lamp active" else "Desk lamp idle",
-                        tint = if (isStudying) nova.goldAccent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                        modifier = Modifier.size(22.dp)
-                    )
+                    // Cozy illuminated desk lamp badge
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isStudying) nova.goldSoft else MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, if (isStudying) nova.goldAccent else MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lightbulb,
+                                contentDescription = if (isStudying) "Desk lamp lit — studying" else "Desk lamp idle",
+                                tint = if (isStudying) nova.onGoldSoft else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
                 }
 
-                // Live desk telemetry row
-                Row(
+                // Live desk telemetry strip (wraps gracefully on narrow 360dp phones)
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),

@@ -23,7 +23,7 @@ class BootReceiver : BroadcastReceiver() {
 
             val alarmStore = WakeAlarmConfigStore(context)
             val alarmCfg = alarmStore.loadSync()
-            WakeAlarmScheduler.syncSchedule(context, alarmCfg)
+            WakeAlarmScheduler.syncAndPersist(context, alarmStore, alarmCfg)
         }
     }
 }
