@@ -73,13 +73,7 @@ import com.example.ui.components.SubjectColorDot
 import com.example.ui.components.subjectColorAt
 import com.example.ui.components.toNovaAnimState
 import com.example.ui.i18n.NovaStrings
-import com.example.ui.theme.NovaGold
-import com.example.ui.theme.NovaGreen
-import com.example.ui.theme.NovaGreenShadow
-import com.example.ui.theme.NovaGreenSoft
-import com.example.ui.theme.NovaOrange
-import com.example.ui.theme.NovaPurple
-import com.example.ui.theme.NovaSky
+import com.example.ui.theme.novaColors
 import com.example.viewmodel.StudyDashboardData
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -171,6 +165,7 @@ fun HomeScreen(
                 .padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            val nova = MaterialTheme.novaColors
             // Top Duolingo-style Status Bar (Streak, XP/Progress, Completeness, Language toggle)
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -181,19 +176,19 @@ fun HomeScreen(
                     icon = Icons.Rounded.LocalFireDepartment,
                     value = "${data.currentStreakDays}",
                     label = strings.streakUnit,
-                    tint = NovaOrange,
+                    tint = nova.orangeAccent,
                     modifier = Modifier.weight(1f)
                 )
                 DuoStatPill(
                     icon = Icons.Rounded.Bolt,
                     value = "${data.todayStudiedMinutes}/${data.todayTargetMinutes}m",
-                    tint = NovaGreen,
+                    tint = nova.greenAccent,
                     modifier = Modifier.weight(1f)
                 )
                 DuoStatPill(
                     icon = Icons.Rounded.School,
                     value = "${data.profileCompletenessPercent}%",
-                    tint = NovaSky,
+                    tint = nova.skyAccent,
                     modifier = Modifier
                         .clickable { onOpenProfileTab() }
                         .testTag("home_completeness_pill")
@@ -211,7 +206,7 @@ fun HomeScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Icon(Icons.Rounded.Translate, contentDescription = "Switch language", tint = NovaPurple, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Rounded.Translate, contentDescription = "Switch language", tint = nova.purpleAccent, modifier = Modifier.size(16.dp))
                         Text(lang.code, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.ExtraBold)
                     }
                 }
@@ -286,6 +281,7 @@ private fun HomeNovaHeroCard(
     val defaultSubject = data.todaySubjects.firstOrNull() ?: data.subjects.firstOrNull()
     val firstOpenTopic = data.todayTopics.firstOrNull { !it.completed }
 
+    val nova = MaterialTheme.novaColors
     DuoCard(modifier = modifier) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -296,11 +292,11 @@ private fun HomeNovaHeroCard(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Surface(shape = RoundedCornerShape(10.dp), color = NovaGreenSoft) {
+                Surface(shape = RoundedCornerShape(10.dp), color = nova.greenSoft) {
                     Text(
                         text = "${data.profile.academicLevel} ${data.profile.examYear} • ${mode.label}",
                         style = MaterialTheme.typography.labelMedium,
-                        color = NovaGreen,
+                        color = nova.onGreenSoft,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
@@ -330,7 +326,7 @@ private fun HomeNovaHeroCard(
                 Text(
                     text = "${data.profile.companionName} • ${novaReactionState.activeState.displayLabel}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = NovaSky,
+                    color = nova.skyAccent,
                     fontWeight = FontWeight.Bold
                 )
             }
@@ -348,7 +344,7 @@ private fun HomeNovaHeroCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = NovaGold, modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = nova.goldAccent, modifier = Modifier.size(18.dp))
                 val msg = when (homeAiState) {
                     AiStreamState.Idle -> novaReactionState.caption
                     AiStreamState.Loading -> "${data.profile.companionName} thinking..."
@@ -366,7 +362,7 @@ private fun HomeNovaHeroCard(
                     onClick = onRefreshAiNudge,
                     modifier = Modifier.testTag("refresh_home_ai_button")
                 ) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh nudge", tint = NovaSky)
+                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh nudge", tint = nova.skyAccent)
                 }
             }
         }
@@ -399,7 +395,7 @@ private fun HomeNovaHeroCard(
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(strings.todayTargetLabel, style = MaterialTheme.typography.labelLarge)
-                Text("${data.todayStudiedMinutes}/${data.todayTargetMinutes}m", style = MaterialTheme.typography.labelLarge, color = NovaGreen)
+                Text("${data.todayStudiedMinutes}/${data.todayTargetMinutes}m", style = MaterialTheme.typography.labelLarge, color = nova.greenAccent)
             }
             DuoProgressBar(progress = progressRatio, height = 14.dp)
         }
@@ -413,8 +409,9 @@ private fun HomeNovaHeroCard(
                     firstOpenTopic?.estimatedMinutes?.toInt() ?: 25
                 )
             },
-            containerColor = NovaGreen,
-            shadowColor = NovaGreenShadow,
+            containerColor = nova.actionGreenBg,
+            shadowColor = nova.actionGreenShadow,
+            contentColor = nova.actionGreenText,
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("start_focus_button")
@@ -470,7 +467,7 @@ private fun HomeTodayPlanCard(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Rounded.CalendarMonth, contentDescription = null, tint = NovaSky, modifier = Modifier.size(28.dp))
+                    Icon(Icons.Rounded.CalendarMonth, contentDescription = null, tint = MaterialTheme.novaColors.skyAccent, modifier = Modifier.size(28.dp))
                     Text("No tasks for ${data.todayDayKey.fullLabel}", style = MaterialTheme.typography.titleSmall)
                     OutlinedButton(
                         onClick = onNavigateToPlan,
@@ -490,12 +487,13 @@ private fun HomeTodayPlanCard(
                 }
             }
 
+            val nova = MaterialTheme.novaColors
             data.todayTopics.forEach { topic ->
                 val parent = subjectById[topic.subjectId]
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
-                    color = if (topic.completed) NovaGreenSoft.copy(alpha = 0.5f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    color = if (topic.completed) nova.greenSoft.copy(alpha = 0.65f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 ) {
                     Row(
@@ -508,13 +506,14 @@ private fun HomeTodayPlanCard(
                         Checkbox(
                             checked = topic.completed,
                             onCheckedChange = { onToggleTopic(topic) },
-                            colors = CheckboxDefaults.colors(checkedColor = NovaGreen),
+                            colors = CheckboxDefaults.colors(checkedColor = MaterialTheme.colorScheme.primary),
                             modifier = Modifier.testTag("home_topic_checkbox_${topic.id}")
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = topic.topicTitle,
                                 style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 textDecoration = if (topic.completed) TextDecoration.LineThrough else null
                             )
                             Text(
@@ -535,7 +534,7 @@ private fun HomeTodayPlanCard(
                                 },
                                 modifier = Modifier.testTag("home_topic_focus_${topic.id}")
                             ) {
-                                Icon(Icons.Rounded.PlayArrow, contentDescription = "Focus on ${topic.topicTitle}", tint = NovaGreen)
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = "Focus on ${topic.topicTitle}", tint = nova.greenAccent)
                             }
                         }
                     }

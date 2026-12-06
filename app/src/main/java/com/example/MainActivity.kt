@@ -477,7 +477,14 @@ private fun AuthenticatedNovaShell(
                                                 },
                                                 onToggleTopicCompleted = { viewModel.toggleTopicCompleted(it) },
                                                 onDeleteTopic = { viewModel.deleteTopic(it) },
-                                                onLoadSamplePlan = { viewModel.loadStarterSamplePlan() }
+                                                onLoadSamplePlan = { viewModel.loadStarterSamplePlan() },
+                                                onSaveParsedPlan = { subjectsToCreate, topicsToCreate ->
+                                                    viewModel.saveParsedWeeklyPlan(
+                                                        newSubjects = subjectsToCreate,
+                                                        topics = topicsToCreate,
+                                                        existingSubjects = data.subjects
+                                                    )
+                                                }
                                             )
 
                                             NovaDestination.FOCUS -> FocusHubScreen(

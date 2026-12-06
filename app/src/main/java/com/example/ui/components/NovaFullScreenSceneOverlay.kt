@@ -119,10 +119,10 @@ fun NovaFullScreenSceneOverlay(
             NovaSceneType.FRIDAY_EXAM -> listOf(Color(0xFF3A2400), Color(0xFF704200))
         }
         val accentBtn = when (scene.type) {
-            NovaSceneType.DISAPPOINTMENT -> NovaCoral to NovaCoralShadow
-            NovaSceneType.WEEKLY_REVIEW -> NovaPurple to NovaPurpleShadow
-            NovaSceneType.MOTIVATION -> NovaSky to NovaSkyShadow
-            else -> NovaGreen to NovaGreenShadow
+            NovaSceneType.DISAPPOINTMENT -> com.example.ui.theme.NovaCoralAction to NovaCoralShadow
+            NovaSceneType.WEEKLY_REVIEW -> com.example.ui.theme.NovaPurpleAction to NovaPurpleShadow
+            NovaSceneType.MOTIVATION -> com.example.ui.theme.NovaSkyAction to NovaSkyShadow
+            else -> com.example.ui.theme.NovaGreenAction to NovaGreenShadow
         }
 
         var localState by remember(scene) { mutableStateOf(scene.type.animState) }

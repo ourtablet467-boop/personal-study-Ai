@@ -1,0 +1,212 @@
+package com.example.alarm
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioTrack
+import android.os.Build
+import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.exp
+import kotlin.math.sin
+
+/**
+ * Offline synthesized low-volume ambient instrumental generator using Android AudioTrack.
+ * Produces non-copyrighted gentle study tones/chimes with smooth fade-in and respects AudioManager focus.
+ */
+class WakeMusicSynthesizer(private val context: Context) {
+
+    private companion object {
+        const val TAG = "WakeMusicSynth"
+        const val SAMPLE_RATE = 22050
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var playJob: Job? = null
+    @Volatile private var audioTrack: AudioTrack? = null
+    @Volatile private var currentVolumeScale: Float = 0.28f
+    private var focusRequest: Any? = null
+
+    fun startLoop(track: WakeMusicTrack, volumePercent: Int, isAlertRingMode: Boolean = false) {
+        stop()
+        if (track == WakeMusicTrack.SILENT && !isAlertRingMode) return
+        currentVolumeScale = if (isAlertRingMode) {
+            (volumePercent.coerceIn(15, 75) / 100f)
+        } else {
+            (volumePercent.coerceIn(5, 60) / 100f)
+        }
+
+        requestAudioFocus()
+        val effectiveTrack = if (track == WakeMusicTrack.SILENT && isAlertRingMode) {
+            WakeMusicTrack.DAWN_CHIMES
+        } else {
+            track
+        }
+
+        playJob = scope.launch {
+            try {
+                val loopSamples = buildLoopSamples(effectiveTrack, isAlertRingMode)
+                val minBuf = AudioTrack.getMinBufferSize(
+                    SAMPLE_RATE,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                ).coerceAtLeast(4096)
+
+                val at = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(
+                                if (isAlertRingMode) AudioAttributes.USAGE_ALARM
+                                else AudioAttributes.USAGE_MEDIA
+                            )
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(SAMPLE_RATE)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(minBuf * 2)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+
+                audioTrack = at
+                at.play()
+
+                var fadeGain = 0.15f
+                val chunk = ShortArray(2048)
+                var offset = 0
+                while (isActive) {
+                    val vol = currentVolumeScale * fadeGain
+                    for (i in chunk.indices) {
+                        val s = loopSamples[offset]
+                        chunk[i] = (s * vol).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                        offset++
+                        if (offset >= loopSamples.size) offset = 0
+                    }
+                    fadeGain = (fadeGain + 0.04f).coerceAtMost(1f)
+                    val written = at.write(chunk, 0, chunk.size)
+                    if (written < 0) break
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "AudioTrack playback unavailable: ${t.message}")
+            }
+        }
+    }
+
+    fun playPreview(track: WakeMusicTrack, volumePercent: Int) {
+        if (track == WakeMusicTrack.SILENT) {
+            stop()
+            return
+        }
+        startLoop(track, volumePercent, isAlertRingMode = false)
+        scope.launch {
+            delay(4_500L)
+            stop()
+        }
+    }
+
+    fun updateVolume(volumePercent: Int) {
+        currentVolumeScale = (volumePercent.coerceIn(5, 70) / 100f)
+    }
+
+    fun stop() {
+        playJob?.cancel()
+        playJob = null
+        val track = audioTrack
+        audioTrack = null
+        if (track != null) {
+            runCatching {
+                track.pause()
+                track.flush()
+                track.stop()
+                track.release()
+            }
+        }
+        abandonAudioFocus()
+    }
+
+    private fun buildLoopSamples(track: WakeMusicTrack, isAlertRingMode: Boolean): FloatArray {
+        val durationSec = 4
+        val total = SAMPLE_RATE * durationSec
+        val out = FloatArray(total)
+
+        // Gentle pentatonic / major7 chord frequencies (C4, E4, G4, B4, D5)
+        val notes = when (track) {
+            WakeMusicTrack.SOFT_PIANO -> doubleArrayOf(261.63, 329.63, 392.00, 493.88)
+            WakeMusicTrack.WARM_PAD -> doubleArrayOf(220.00, 277.18, 329.63, 440.00)
+            WakeMusicTrack.DAWN_CHIMES -> doubleArrayOf(392.00, 493.88, 587.33, 783.99)
+            WakeMusicTrack.SILENT -> doubleArrayOf(261.63, 329.63, 392.00, 523.25)
+        }
+
+        val segment = total / notes.size
+        for (i in 0 until total) {
+            val t = i.toDouble() / SAMPLE_RATE
+            val env: Double
+            val wave: Double
+            when (track) {
+                WakeMusicTrack.WARM_PAD -> {
+                    val f1 = notes[0]
+                    val f2 = notes[1]
+                    val f3 = notes[2]
+                    val breathe = 0.75 + 0.25 * sin(2.0 * PI * 0.25 * t)
+                    wave = (sin(2.0 * PI * f1 * t) * 0.45 +
+                        sin(2.0 * PI * f2 * t) * 0.30 +
+                        sin(2.0 * PI * f3 * t) * 0.25) * breathe
+                    env = 0.85
+                }
+                else -> {
+                    val noteIdx = (i / segment).coerceIn(0, notes.lastIndex)
+                    val localT = (i % segment).toDouble() / SAMPLE_RATE
+                    val freq = notes[noteIdx]
+                    val attack = (localT / 0.04).coerceAtMost(1.0)
+                    val decay = exp(-localT * if (isAlertRingMode) 1.5 else 2.2)
+                    env = attack * decay
+                    wave = sin(2.0 * PI * freq * localT) * 0.75 +
+                        sin(2.0 * PI * (freq * 2.0) * localT) * 0.20 +
+                        sin(2.0 * PI * notes[0] * t) * 0.15
+                }
+            }
+            out[i] = (wave * env * Short.MAX_VALUE * 0.48).toFloat()
+        }
+        return out
+    }
+
+    private fun requestAudioFocus() {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                )
+                .build()
+            focusRequest = req
+            am.requestAudioFocus(req)
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            (focusRequest as? AudioFocusRequest)?.let { req ->
+                am.abandonAudioFocusRequest(req)
+            }
+        }
+        focusRequest = null
+    }
+}

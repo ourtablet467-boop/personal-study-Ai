@@ -60,12 +60,7 @@ import com.example.ui.components.NovaAnimState
 import com.example.ui.components.NovaCharacter
 import com.example.ui.components.NovaReactionState
 import com.example.ui.i18n.NovaStrings
-import com.example.ui.theme.NovaGold
-import com.example.ui.theme.NovaGreen
-import com.example.ui.theme.NovaGreenShadow
-import com.example.ui.theme.NovaGreenSoft
-import com.example.ui.theme.NovaSky
-import com.example.ui.theme.NovaSkySoft
+import com.example.ui.theme.novaColors
 import com.example.viewmodel.PlatformStatusSnapshot
 import com.example.viewmodel.StudyDashboardData
 
@@ -171,7 +166,8 @@ fun FocusHubScreen(
                 }
             }
 
-            DuoCard(borderColor = NovaSky) {
+            val nova = MaterialTheme.novaColors
+            DuoCard(borderColor = nova.skyAccent) {
                 Box(modifier = Modifier.fillMaxWidth()) {
                     Image(
                         painter = painterResource(id = R.drawable.img_nova_focus_desk_1796463437509),
@@ -255,16 +251,16 @@ fun FocusHubScreen(
                     DuoStatPill(
                         icon = Icons.Rounded.Shield,
                         value = shieldText,
-                        tint = NovaSky,
-                        containerColor = NovaSkySoft,
+                        tint = nova.skyAccent,
+                        containerColor = nova.skySoft,
                         modifier = Modifier.weight(1f)
                     )
                     DuoStatPill(
                         icon = Icons.Rounded.Timer,
                         value = "${selectedDurationMin}m",
                         label = selectedSubjectName,
-                        tint = NovaGold,
-                        containerColor = NovaGreenSoft,
+                        tint = nova.goldAccent,
+                        containerColor = nova.greenSoft,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -278,8 +274,9 @@ fun FocusHubScreen(
                             selectedDurationMin
                         )
                     },
-                    containerColor = NovaGreen,
-                    shadowColor = NovaGreenShadow,
+                    containerColor = nova.actionGreenBg,
+                    shadowColor = nova.actionGreenShadow,
+                    contentColor = nova.actionGreenText,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("focus_hub_start_button")

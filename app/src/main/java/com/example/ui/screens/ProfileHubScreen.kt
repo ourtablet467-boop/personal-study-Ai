@@ -74,17 +74,7 @@ import com.example.ui.components.DuoStatPill
 import com.example.ui.components.DuoTactileButton
 import com.example.ui.components.NovaReactionState
 import com.example.ui.i18n.NovaStrings
-import com.example.ui.theme.NovaCoral
-import com.example.ui.theme.NovaGold
-import com.example.ui.theme.NovaGoldSoft
-import com.example.ui.theme.NovaGreen
-import com.example.ui.theme.NovaGreenShadow
-import com.example.ui.theme.NovaGreenSoft
-import com.example.ui.theme.NovaOrange
-import com.example.ui.theme.NovaPurple
-import com.example.ui.theme.NovaPurpleSoft
-import com.example.ui.theme.NovaSky
-import com.example.ui.theme.NovaSkySoft
+import com.example.ui.theme.novaColors
 import com.example.viewmodel.PlatformStatusSnapshot
 import com.example.viewmodel.StudyDashboardData
 
@@ -202,15 +192,16 @@ fun ProfileHubScreen(
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.ExtraBold
                     )
+                    val nova = MaterialTheme.novaColors
                     val syncIcon = when (data.syncStatus) {
                         SyncStatus.SYNCED -> Icons.Rounded.CloudDone
                         SyncStatus.PENDING_SYNC -> Icons.Rounded.CloudSync
                         else -> Icons.Rounded.CloudOff
                     }
                     val syncTint = when (data.syncStatus) {
-                        SyncStatus.SYNCED -> NovaGreen
-                        SyncStatus.PENDING_SYNC -> NovaOrange
-                        else -> NovaCoral
+                        SyncStatus.SYNCED -> nova.greenAccent
+                        SyncStatus.PENDING_SYNC -> nova.orangeAccent
+                        else -> nova.coralAccent
                     }
                     DuoStatPill(
                         icon = syncIcon,
@@ -219,6 +210,7 @@ fun ProfileHubScreen(
                     )
                 }
 
+                val novaTabs = MaterialTheme.novaColors
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -231,17 +223,17 @@ fun ProfileHubScreen(
                                 .clickable { selectedSubTab = idx }
                                 .testTag("profile_tab_$idx"),
                             shape = RoundedCornerShape(12.dp),
-                            color = if (active) NovaGreenSoft else MaterialTheme.colorScheme.surfaceVariant,
+                            color = if (active) novaTabs.greenSoft else MaterialTheme.colorScheme.surfaceVariant,
                             border = BorderStroke(
                                 1.5.dp,
-                                if (active) NovaGreen else MaterialTheme.colorScheme.outlineVariant
+                                if (active) novaTabs.greenAccent else MaterialTheme.colorScheme.outlineVariant
                             )
                         ) {
                             Text(
                                 text = label,
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                color = if (active) NovaGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (active) novaTabs.onGreenSoft else MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -324,7 +316,8 @@ private fun KnowMeTabContent(
                 .padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            DuoCard(borderColor = NovaSky) {
+            val nova = MaterialTheme.novaColors
+            DuoCard(borderColor = nova.skyAccent) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -345,13 +338,13 @@ private fun KnowMeTabContent(
                     DuoStatPill(
                         icon = Icons.Rounded.School,
                         value = "${data.profileCompletenessPercent}%",
-                        tint = NovaGreen
+                        tint = nova.greenAccent
                     )
                 }
 
                 DuoProgressBar(
                     progress = data.profileCompletenessPercent / 100f,
-                    fillColor = NovaSky
+                    fillColor = nova.skyAccent
                 )
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -401,7 +394,7 @@ private fun KnowMeTabContent(
             if (data.memories.isEmpty()) {
                 DuoCard {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Icon(Icons.Rounded.Psychology, contentDescription = null, tint = NovaPurple)
+                        Icon(Icons.Rounded.Psychology, contentDescription = null, tint = nova.purpleAccent)
                         Text(
                             text = "Save goals, coaching times, or study preferences so NOVA stays sharp.",
                             style = MaterialTheme.typography.bodyMedium,
@@ -413,14 +406,14 @@ private fun KnowMeTabContent(
                 data.memories.forEach { memory ->
                     val source = MemorySource.fromWire(memory.source)
                     val category = MemoryCategory.fromWire(memory.category)
-                    val sourceColor = when (source) {
-                        MemorySource.USER -> NovaGreen
-                        MemorySource.AI_INFERRED -> NovaGold
-                        MemorySource.DOCUMENT -> NovaPurple
-                        MemorySource.SYSTEM -> NovaSky
+                    val (sourceBg, sourceText) = when (source) {
+                        MemorySource.USER -> nova.greenSoft to nova.onGreenSoft
+                        MemorySource.AI_INFERRED -> nova.goldSoft to nova.onGoldSoft
+                        MemorySource.DOCUMENT -> nova.purpleSoft to nova.onPurpleSoft
+                        MemorySource.SYSTEM -> nova.skySoft to nova.onSkySoft
                     }
                     DuoCard(
-                        borderColor = if (!memory.confirmedByUser) NovaGold else MaterialTheme.colorScheme.outlineVariant,
+                        borderColor = if (!memory.confirmedByUser) nova.goldAccent else MaterialTheme.colorScheme.outlineVariant,
                         contentPadding = 14.dp
                     ) {
                         Row(
@@ -429,31 +422,31 @@ private fun KnowMeTabContent(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Surface(shape = RoundedCornerShape(8.dp), color = NovaSkySoft) {
+                                Surface(shape = RoundedCornerShape(8.dp), color = nova.skySoft) {
                                     Text(
                                         text = category.label,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = NovaSky,
+                                        color = nova.onSkySoft,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                     )
                                 }
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
-                                    color = sourceColor.copy(alpha = 0.14f)
+                                    color = sourceBg
                                 ) {
                                     Text(
                                         text = source.label,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = sourceColor,
+                                        color = sourceText,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                     )
                                 }
                                 if (!memory.confirmedByUser) {
-                                    Surface(shape = RoundedCornerShape(8.dp), color = NovaGoldSoft) {
+                                    Surface(shape = RoundedCornerShape(8.dp), color = nova.goldSoft) {
                                         Text(
                                             text = "Needs Confirm",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = NovaOrange,
+                                            color = nova.onGoldSoft,
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                         )
                                     }
@@ -465,7 +458,7 @@ private fun KnowMeTabContent(
                                         onClick = { onConfirmMemory(memory) },
                                         modifier = Modifier.testTag("confirm_memory_${memory.id}")
                                     ) {
-                                        Icon(Icons.Rounded.Check, contentDescription = "Confirm memory", tint = NovaGreen)
+                                        Icon(Icons.Rounded.Check, contentDescription = "Confirm memory", tint = nova.greenAccent)
                                     }
                                 }
                                 IconButton(onClick = { editingMemory = memory }) {
@@ -475,7 +468,7 @@ private fun KnowMeTabContent(
                                     onClick = { onDeleteMemory(memory.id) },
                                     modifier = Modifier.testTag("delete_memory_${memory.id}")
                                 ) {
-                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete memory", tint = NovaCoral)
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete memory", tint = nova.coralAccent)
                                 }
                             }
                         }
@@ -546,12 +539,14 @@ private fun AcademicRecordsTabContent(
                 }
             }
 
-            DuoCard(containerColor = NovaPurpleSoft.copy(alpha = 0.45f), borderColor = NovaPurple, contentPadding = 12.dp) {
+            val novaRecords = MaterialTheme.novaColors
+            DuoCard(containerColor = novaRecords.purpleSoft.copy(alpha = 0.72f), borderColor = novaRecords.purpleAccent, contentPadding = 12.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Icon(Icons.Rounded.UploadFile, contentDescription = null, tint = NovaPurple)
+                    Icon(Icons.Rounded.UploadFile, contentDescription = null, tint = novaRecords.purpleAccent)
                     Text(
                         text = "Manual exam logging active now. Answer-sheet & marksheet OCR extraction unlocks in PART 3.",
-                        style = MaterialTheme.typography.bodySmall
+                        style = MaterialTheme.typography.bodySmall,
+                        color = novaRecords.onPurpleSoft
                     )
                 }
             }
@@ -581,11 +576,11 @@ private fun AcademicRecordsTabContent(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            Surface(shape = RoundedCornerShape(10.dp), color = NovaGreenSoft) {
+                            Surface(shape = RoundedCornerShape(10.dp), color = novaRecords.greenSoft) {
                                 Text(
                                     text = "${rec.grade} (${rec.marks.toInt()}/${rec.maxMarks.toInt()})",
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = NovaGreen,
+                                    color = novaRecords.onGreenSoft,
                                     fontWeight = FontWeight.ExtraBold,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                 )
@@ -594,7 +589,7 @@ private fun AcademicRecordsTabContent(
                                 Icon(Icons.Rounded.Edit, contentDescription = "Edit record")
                             }
                             IconButton(onClick = { onDeleteAcademicRecord(rec.id) }) {
-                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete record", tint = NovaCoral)
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete record", tint = novaRecords.coralAccent)
                             }
                         }
                         DuoProgressBar(progress = pct, height = 10.dp)

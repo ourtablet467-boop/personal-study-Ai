@@ -52,12 +52,7 @@ import com.example.ui.components.DuoIconBadge
 import com.example.ui.components.DuoStatPill
 import com.example.ui.components.NovaReactionState
 import com.example.ui.i18n.NovaStrings
-import com.example.ui.theme.NovaGreen
-import com.example.ui.theme.NovaGreenSoft
-import com.example.ui.theme.NovaPurple
-import com.example.ui.theme.NovaPurpleSoft
-import com.example.ui.theme.NovaSky
-import com.example.ui.theme.NovaSkySoft
+import com.example.ui.theme.novaColors
 import com.example.viewmodel.StudyDashboardData
 
 private enum class PlannerInputPreviewType {
@@ -76,6 +71,7 @@ fun PlannerHubScreen(
     onToggleTopicCompleted: (StudyTopic) -> Unit,
     onDeleteTopic: (String) -> Unit,
     onLoadSamplePlan: () -> Unit,
+    onSaveParsedPlan: (List<com.example.planner.ParsedSubjectSpec>, List<com.example.planner.ParsedTopicSpec>) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val lang = AppLanguage.fromWire(data.profile.preferredLanguage)
@@ -108,14 +104,16 @@ fun PlannerHubScreen(
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.ExtraBold
                 )
+                val nova = MaterialTheme.novaColors
                 DuoStatPill(
                     icon = Icons.Rounded.AutoAwesome,
                     value = "3 Input Modes",
-                    tint = NovaSky
+                    tint = nova.skyAccent
                 )
             }
 
             // Artwork banner + Three Independent Equal-Prominence Input Methods (PART 2 contract ready)
+            val nova = MaterialTheme.novaColors
             DuoCard {
                 Image(
                     painter = painterResource(id = R.drawable.img_nova_planner_art_1796463434174),
@@ -137,8 +135,8 @@ fun PlannerHubScreen(
                         modifier = Modifier
                             .then(if (isWide) Modifier.weight(1f) else Modifier.fillMaxWidth())
                             .testTag("planner_take_photo_card"),
-                        containerColor = NovaSkySoft.copy(alpha = 0.55f),
-                        borderColor = NovaSky,
+                        containerColor = nova.skySoft.copy(alpha = 0.72f),
+                        borderColor = nova.skyAccent,
                         contentPadding = 14.dp,
                         onClick = { activePreviewModal = PlannerInputPreviewType.TAKE_PHOTO }
                     ) {
@@ -148,19 +146,20 @@ fun PlannerHubScreen(
                         ) {
                             DuoIconBadge(
                                 icon = Icons.Rounded.CameraAlt,
-                                tint = NovaSky,
+                                tint = nova.skyAccent,
                                 backgroundColor = MaterialTheme.colorScheme.surface
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = strings.takePhoto,
                                     style = MaterialTheme.typography.labelLarge,
+                                    color = nova.onSkySoft,
                                     fontWeight = FontWeight.ExtraBold
                                 )
                                 Text(
                                     text = "Diary, notebook & whiteboard (PART 2)",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                         }
@@ -170,8 +169,8 @@ fun PlannerHubScreen(
                         modifier = Modifier
                             .then(if (isWide) Modifier.weight(1f) else Modifier.fillMaxWidth())
                             .testTag("planner_gallery_upload_card"),
-                        containerColor = NovaPurpleSoft.copy(alpha = 0.55f),
-                        borderColor = NovaPurple,
+                        containerColor = nova.purpleSoft.copy(alpha = 0.72f),
+                        borderColor = nova.purpleAccent,
                         contentPadding = 14.dp,
                         onClick = { activePreviewModal = PlannerInputPreviewType.UPLOAD_GALLERY }
                     ) {
@@ -181,19 +180,20 @@ fun PlannerHubScreen(
                         ) {
                             DuoIconBadge(
                                 icon = Icons.Rounded.PhotoLibrary,
-                                tint = NovaPurple,
+                                tint = nova.purpleAccent,
                                 backgroundColor = MaterialTheme.colorScheme.surface
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = strings.uploadGallery,
                                     style = MaterialTheme.typography.labelLarge,
+                                    color = nova.onPurpleSoft,
                                     fontWeight = FontWeight.ExtraBold
                                 )
                                 Text(
                                     text = "Gallery, screenshots & PDFs (PART 2)",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                         }
@@ -203,8 +203,8 @@ fun PlannerHubScreen(
                         modifier = Modifier
                             .then(if (isWide) Modifier.weight(1f) else Modifier.fillMaxWidth())
                             .testTag("planner_write_plan_card"),
-                        containerColor = NovaGreenSoft.copy(alpha = 0.65f),
-                        borderColor = NovaGreen,
+                        containerColor = nova.greenSoft.copy(alpha = 0.75f),
+                        borderColor = nova.greenAccent,
                         contentPadding = 14.dp,
                         onClick = { showKeepQuickWriteDialog = true }
                     ) {
@@ -214,19 +214,20 @@ fun PlannerHubScreen(
                         ) {
                             DuoIconBadge(
                                 icon = Icons.Rounded.EditNote,
-                                tint = NovaGreen,
+                                tint = nova.greenAccent,
                                 backgroundColor = MaterialTheme.colorScheme.surface
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = strings.writePlan,
                                     style = MaterialTheme.typography.labelLarge,
+                                    color = nova.onGreenSoft,
                                     fontWeight = FontWeight.ExtraBold
                                 )
                                 Text(
-                                    text = "Fast Google Keep style quick entry",
+                                    text = "Type or paste multi-line weekly study notes",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                         }
@@ -294,78 +295,19 @@ fun PlannerHubScreen(
     }
 
     if (showKeepQuickWriteDialog) {
-        QuickKeepPlanDialog(
+        WritePasteWeeklyPlanDialog(
+            userId = data.profile.userId,
             subjects = data.subjects,
+            existingTopics = data.topics,
             defaultDay = data.todayDayKey,
+            language = lang,
             onDismiss = { showKeepQuickWriteDialog = false },
-            onSaveLines = { lines ->
-                val defaultSub = data.subjects.firstOrNull()
-                if (defaultSub != null) {
-                    lines.forEach { title ->
-                        onAddTopic(defaultSub.id, "Quick Note", title, data.todayDayKey, 30)
-                    }
-                } else {
-                    lines.firstOrNull()?.let { firstSubject ->
-                        onAddSubject(firstSubject.take(40), 0, 4.0, listOf(data.todayDayKey))
-                    }
+            onSaveBatch = { newSubjects, newTopics ->
+                if (newSubjects.isNotEmpty() || newTopics.isNotEmpty()) {
+                    onSaveParsedPlan(newSubjects, newTopics)
                 }
                 showKeepQuickWriteDialog = false
             }
         )
     }
-}
-
-@Composable
-private fun QuickKeepPlanDialog(
-    subjects: List<StudySubject>,
-    defaultDay: DayOfWeekKey,
-    onDismiss: () -> Unit,
-    onSaveLines: (List<String>) -> Unit
-) {
-    var noteText by remember { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.EditNote, contentDescription = null, tint = NovaGreen, modifier = Modifier.size(22.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Quick Keep Plan (${defaultDay.shortLabel})")
-            }
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = if (subjects.isNotEmpty()) {
-                        "Write one study item per line — added straight to ${subjects.first().name} today."
-                    } else {
-                        "Write your first subject name below to add it right away (multi-line Keep parser expands in PART 2)."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                OutlinedTextField(
-                    value = noteText,
-                    onValueChange = { if (it.length <= 400) noteText = it },
-                    placeholder = { Text("Vector Dot Product\nOrganic Alkene Reactions") },
-                    minLines = 3,
-                    maxLines = 6,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("quick_keep_plan_input")
-                )
-            }
-        },
-        confirmButton = {
-            val parsed = noteText.lines().map { it.trim() }.filter { it.isNotEmpty() }.take(8)
-            Button(
-                onClick = { onSaveLines(parsed) },
-                enabled = parsed.isNotEmpty()
-            ) {
-                Text("Add to Plan")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        }
-    )
 }

@@ -16,6 +16,8 @@ import com.example.core.ProgressAnalyticsEngine
 import com.example.data.AcademicMemoryRepository
 import com.example.data.CachedAcademicSnapshot
 import com.example.data.LocalAcademicCache
+import com.example.data.LocalPseudoRivalCache
+import com.example.data.PseudoRivalRepository
 import com.example.data.StudyRepository
 import com.example.integrations.AndroidPlatformIntegrationManager
 import com.example.integrations.NoOpPlatformIntegrationBridge
@@ -45,6 +47,7 @@ import com.example.model.NotificationIntensity
 import com.example.model.OnboardingSubmission
 import com.example.model.PersonalMemory
 import com.example.model.PersonalityIntensity
+import com.example.model.PseudoRivalProfile
 import com.example.model.StudyLog
 import com.example.model.StudySubject
 import com.example.model.StudyTopic
@@ -170,7 +173,9 @@ class StudyViewModel(
     private val aiGuard: AiUsageGuard? = null,
     val platformBridge: PlatformIntegrationBridge = NoOpPlatformIntegrationBridge(),
     private val academicRepo: AcademicMemoryRepository? = null,
-    private val academicCache: LocalAcademicCache? = null
+    private val academicCache: LocalAcademicCache? = null,
+    private val pseudoRivalRepo: PseudoRivalRepository? = null,
+    private val pseudoRivalCache: LocalPseudoRivalCache? = null
 ) : ViewModel() {
 
     companion object {
@@ -373,6 +378,23 @@ class StudyViewModel(
 
     private val _activeFullScreenScene = MutableStateFlow<NovaFullScreenScene?>(null)
     val activeFullScreenScene: StateFlow<NovaFullScreenScene?> = _activeFullScreenScene.asStateFlow()
+
+    val pseudoRivalsState: StateFlow<List<PseudoRivalProfile>> = combine(
+        pseudoRivalRepo?.observePseudoRivals(currentUserId) ?: flowOf(emptyList()),
+        pseudoRivalCache?.observeRivals(currentUserId) ?: flowOf(emptyList())
+    ) { remote, local ->
+        remote.ifEmpty { local }
+    }
+        .catch { error ->
+            if (error is CancellationException) throw error
+            Log.w(TAG, "Pseudo rivals flow error: ${error.message}")
+            emit(emptyList())
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            initialValue = emptyList()
+        )
 
     private var timerJob: Job? = null
     private var transientReactionJob: Job? = null
@@ -1683,6 +1705,74 @@ class StudyViewModel(
             val res = academicRepo?.deleteAcademicRecord(recordId)
             if (res?.isSuccess == true) {
                 _actionBanner.value = "Exam record removed."
+            }
+        }
+    }
+
+    fun upsertPseudoRival(profile: PseudoRivalProfile) {
+        viewModelScope.launch {
+            val res = pseudoRivalRepo?.upsertRival(profile, pseudoRivalsState.value)
+            _actionBanner.value = if (res?.isSuccess == true) {
+                "${profile.displayName} saved to Reading Room."
+            } else {
+                res?.exceptionOrNull()?.localizedMessage ?: "Saved competitor locally."
+            }
+        }
+    }
+
+    fun togglePseudoRivalPaused(rival: PseudoRivalProfile) {
+        viewModelScope.launch {
+            val nextPaused = !rival.paused
+            val res = pseudoRivalRepo?.setPaused(rival, nextPaused, pseudoRivalsState.value)
+            if (res?.isSuccess == true || pseudoRivalCache != null) {
+                _actionBanner.value = if (nextPaused) {
+                    "${rival.displayName} paused."
+                } else {
+                    "${rival.displayName} resumed."
+                }
+            }
+        }
+    }
+
+    fun resetPseudoRivalHistory(rival: PseudoRivalProfile) {
+        viewModelScope.launch {
+            val res = pseudoRivalRepo?.resetHistory(rival, pseudoRivalsState.value)
+            if (res?.isSuccess == true || pseudoRivalCache != null) {
+                _actionBanner.value = "History reset for ${rival.displayName}."
+            }
+        }
+    }
+
+    fun archivePseudoRival(rival: PseudoRivalProfile, archived: Boolean) {
+        viewModelScope.launch {
+            val res = pseudoRivalRepo?.setArchived(rival, archived, pseudoRivalsState.value)
+            if (res?.isSuccess == true || pseudoRivalCache != null) {
+                _actionBanner.value = if (archived) {
+                    "${rival.displayName} archived."
+                } else {
+                    "${rival.displayName} restored."
+                }
+            }
+        }
+    }
+
+    fun deletePseudoRival(rivalId: String) {
+        viewModelScope.launch {
+            val res = pseudoRivalRepo?.deleteRival(rivalId, pseudoRivalsState.value)
+            if (res?.isSuccess == true || pseudoRivalCache != null) {
+                _actionBanner.value = "Competitor removed."
+            }
+        }
+    }
+
+    fun addStarterPseudoRivals() {
+        viewModelScope.launch {
+            val res = pseudoRivalRepo?.addStarterRivals(pseudoRivalsState.value)
+            val added = res?.getOrNull() ?: 0
+            _actionBanner.value = if (added > 0) {
+                "Added $added sample AI competitors."
+            } else {
+                "Sample AI competitors are already in your room."
             }
         }
     }

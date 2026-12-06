@@ -65,14 +65,7 @@ import com.example.ui.components.DuoTactileButton
 import com.example.ui.components.NovaAnimState
 import com.example.ui.components.NovaCharacter
 import com.example.ui.i18n.NovaStrings
-import com.example.ui.theme.NovaCoral
-import com.example.ui.theme.NovaGold
-import com.example.ui.theme.NovaGreen
-import com.example.ui.theme.NovaGreenShadow
-import com.example.ui.theme.NovaGreenSoft
-import com.example.ui.theme.NovaOrange
-import com.example.ui.theme.NovaPurple
-import com.example.ui.theme.NovaSky
+import com.example.ui.theme.novaColors
 import kotlin.math.roundToInt
 
 private val BD_BOARDS = listOf(
@@ -169,11 +162,12 @@ fun OnboardingFlowScreen(
                             companionName = "NOVA",
                             modifier = Modifier.testTag("onboarding_nova_mascot")
                         )
+                        val nova = MaterialTheme.novaColors
                         DuoStatPill(
                             icon = Icons.Rounded.School,
                             value = "HSC 2027 • Science • BD",
-                            tint = NovaGreen,
-                            containerColor = NovaGreenSoft
+                            tint = nova.greenAccent,
+                            containerColor = nova.greenSoft
                         )
                         Text(
                             text = if (language == AppLanguage.BN) "স্বাগতম! আমি NOVA" else "Meet NOVA",
@@ -195,7 +189,7 @@ fun OnboardingFlowScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Rounded.Translate, contentDescription = null, tint = NovaSky)
+                                Icon(Icons.Rounded.Translate, contentDescription = null, tint = nova.skyAccent)
                                 Text(
                                     text = if (language == AppLanguage.BN) "ভাষা বেছে নিন" else "Choose Language",
                                     style = MaterialTheme.typography.titleMedium
@@ -213,16 +207,16 @@ fun OnboardingFlowScreen(
                                             .clickable { language = lang }
                                             .testTag("onboarding_lang_${lang.code}"),
                                         shape = RoundedCornerShape(14.dp),
-                                        color = if (selected) NovaGreenSoft else MaterialTheme.colorScheme.surfaceVariant,
+                                        color = if (selected) nova.greenSoft else MaterialTheme.colorScheme.surfaceVariant,
                                         border = BorderStroke(
                                             2.dp,
-                                            if (selected) NovaGreen else MaterialTheme.colorScheme.outlineVariant
+                                            if (selected) nova.greenAccent else MaterialTheme.colorScheme.outlineVariant
                                         )
                                     ) {
                                         Text(
                                             text = lang.displayLabel,
                                             style = MaterialTheme.typography.titleSmall,
-                                            color = MaterialTheme.colorScheme.onSurface,
+                                            color = if (selected) nova.onGreenSoft else MaterialTheme.colorScheme.onSurface,
                                             textAlign = TextAlign.Center,
                                             modifier = Modifier.padding(vertical = 12.dp)
                                         )
@@ -351,9 +345,10 @@ fun OnboardingFlowScreen(
                             style = MaterialTheme.typography.headlineMedium,
                             textAlign = TextAlign.Center
                         )
+                        val novaStep3 = MaterialTheme.novaColors
                         DuoCard(modifier = Modifier.fillMaxWidth()) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Icon(Icons.Rounded.Schedule, contentDescription = null, tint = NovaSky)
+                                Icon(Icons.Rounded.Schedule, contentDescription = null, tint = novaStep3.skyAccent)
                                 Text(
                                     text = if (language == AppLanguage.BN) "কলেজ ও কোচিং সময়" else "College & Coaching Hours",
                                     style = MaterialTheme.typography.titleSmall
@@ -374,7 +369,7 @@ fun OnboardingFlowScreen(
                                 Text(
                                     text = "${dailyMinutes.roundToInt()} min/day",
                                     style = MaterialTheme.typography.titleSmall,
-                                    color = NovaGreen
+                                    color = novaStep3.greenAccent
                                 )
                             }
                             Slider(
@@ -390,7 +385,7 @@ fun OnboardingFlowScreen(
                                 Text(
                                     text = "${weeklyHours.roundToInt()} hrs/week",
                                     style = MaterialTheme.typography.titleSmall,
-                                    color = NovaSky
+                                    color = novaStep3.skyAccent
                                 )
                             }
                             Slider(
@@ -402,6 +397,7 @@ fun OnboardingFlowScreen(
                     }
 
                     4 -> {
+                        val novaMode = MaterialTheme.novaColors
                         NovaCharacter(
                             state = when (accountabilityMode) {
                                 AccountabilityMode.BALANCED -> NovaAnimState.MOTIVATING
@@ -420,15 +416,20 @@ fun OnboardingFlowScreen(
                         AccountabilityMode.entries.forEach { mode ->
                             val selected = accountabilityMode == mode
                             val accent = when (mode) {
-                                AccountabilityMode.BALANCED -> NovaSky
-                                AccountabilityMode.STRICT -> NovaOrange
-                                AccountabilityMode.VERY_STRICT -> NovaCoral
+                                AccountabilityMode.BALANCED -> novaMode.skyAccent
+                                AccountabilityMode.STRICT -> novaMode.orangeAccent
+                                AccountabilityMode.VERY_STRICT -> novaMode.coralAccent
+                            }
+                            val bgTint = when (mode) {
+                                AccountabilityMode.BALANCED -> novaMode.skySoft
+                                AccountabilityMode.STRICT -> novaMode.orangeSoft
+                                AccountabilityMode.VERY_STRICT -> novaMode.coralSoft
                             }
                             DuoCard(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("onboarding_mode_${mode.name}"),
-                                containerColor = if (selected) accent.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surface,
+                                containerColor = if (selected) bgTint.copy(alpha = 0.65f) else MaterialTheme.colorScheme.surface,
                                 borderColor = if (selected) accent else MaterialTheme.colorScheme.outlineVariant,
                                 onClick = { accountabilityMode = mode }
                             ) {
@@ -457,6 +458,7 @@ fun OnboardingFlowScreen(
                     }
 
                     else -> {
+                        val novaDone = MaterialTheme.novaColors
                         NovaCharacter(
                             state = NovaAnimState.CELEBRATING,
                             size = 152.dp,
@@ -476,17 +478,17 @@ fun OnboardingFlowScreen(
                                 DuoStatPill(
                                     icon = Icons.Rounded.School,
                                     value = "$board Board",
-                                    tint = NovaGreen
+                                    tint = novaDone.greenAccent
                                 )
                                 DuoStatPill(
                                     icon = Icons.Rounded.Bolt,
                                     value = "${dailyMinutes.roundToInt()}m/day",
-                                    tint = NovaGold
+                                    tint = novaDone.goldAccent
                                 )
                                 DuoStatPill(
                                     icon = Icons.Rounded.AutoAwesome,
                                     value = accountabilityMode.label,
-                                    tint = NovaPurple
+                                    tint = novaDone.purpleAccent
                                 )
                             }
                             Text(
@@ -504,6 +506,7 @@ fun OnboardingFlowScreen(
                 }
             }
 
+            val novaBtn = MaterialTheme.novaColors
             DuoTactileButton(
                 onClick = {
                     if (step < totalSteps - 1) {
@@ -527,8 +530,9 @@ fun OnboardingFlowScreen(
                         )
                     }
                 },
-                containerColor = NovaGreen,
-                shadowColor = NovaGreenShadow,
+                containerColor = novaBtn.actionGreenBg,
+                shadowColor = novaBtn.actionGreenShadow,
+                contentColor = novaBtn.actionGreenText,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("onboarding_next_button")

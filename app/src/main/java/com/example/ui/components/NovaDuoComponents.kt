@@ -49,7 +49,8 @@ import com.example.ui.theme.NovaBorder
 import com.example.ui.theme.NovaDarkBorder
 import com.example.ui.theme.NovaGreen
 import com.example.ui.theme.NovaGreenBright
-import com.example.ui.theme.NovaGreenShadow
+import com.example.ui.theme.ensureReadableTextColor
+import com.example.ui.theme.novaColors
 
 /**
  * Tactile Duolingo-style 3D card with crisp 2dp border and bottom depth lip.
@@ -110,9 +111,9 @@ fun DuoTactileButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    containerColor: Color = NovaGreen,
-    shadowColor: Color = NovaGreenShadow,
-    contentColor: Color = Color.White,
+    containerColor: Color = MaterialTheme.novaColors.actionGreenBg,
+    shadowColor: Color = MaterialTheme.novaColors.actionGreenShadow,
+    contentColor: Color = MaterialTheme.novaColors.actionGreenText,
     borderColor: Color? = null,
     height: Dp = 52.dp,
     cornerRadius: Dp = 16.dp,
@@ -121,7 +122,6 @@ fun DuoTactileButton(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    val lipDp = if (!enabled) 1.dp else if (isPressed) 0.dp else 4.dp
     val animatedOffsetY by animateDpAsState(
         targetValue = if (enabled && isPressed) 4.dp else 0.dp,
         animationSpec = tween(durationMillis = 70),
@@ -129,7 +129,11 @@ fun DuoTactileButton(
     )
     val effectiveContainer = if (enabled) containerColor else MaterialTheme.colorScheme.surfaceVariant
     val effectiveShadow = if (enabled) shadowColor else MaterialTheme.colorScheme.outlineVariant
-    val effectiveContent = if (enabled) contentColor else MaterialTheme.colorScheme.onSurfaceVariant
+    val effectiveContent = if (enabled) {
+        ensureReadableTextColor(preferred = contentColor, background = containerColor, minRatio = 4.5f)
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
     val shape = RoundedCornerShape(cornerRadius)
 
     Box(
