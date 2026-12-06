@@ -1,0 +1,17 @@
+{
+  "name": "NOVA Desk",
+  "short_name": "NOVA Desk",
+  "description": "Desktop & laptop academic accountability companion synced with NOVA Mobile.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0E1722",
+  "theme_color": "#0E1722",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

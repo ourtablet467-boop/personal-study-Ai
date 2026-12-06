@@ -72,6 +72,119 @@ data class FullProgressAnalytics(
 
 object ProgressAnalyticsEngine {
 
+    val WINDOWS_BROWSER_EXECUTABLES = setOf(
+        "chrome.exe",
+        "msedge.exe",
+        "brave.exe",
+        "firefox.exe",
+        "opera.exe",
+        "vivaldi.exe",
+        "arc.exe",
+        "chromium.exe",
+        "iexplore.exe"
+    )
+
+    /**
+     * Suppresses additive double counting between Windows foreground browser `.exe` tracking
+     * and Chrome Extension domain tracking, and prevents duplicate interval inflation.
+     */
+    fun deduplicateActivityEvents(events: List<ActivityEvent>): List<ActivityEvent> {
+        if (events.isEmpty()) return emptyList()
+        val browserDates = events
+            .filter { ev ->
+                ev.eventSource == ActivityEventSource.BROWSER_EXTENSION.name ||
+                    ev.platform == com.example.model.DevicePlatform.BROWSER.name
+            }
+            .map { it.dateKey }
+            .toSet()
+
+        val seenKeys = HashSet<String>(events.size)
+        val filtered = mutableListOf<ActivityEvent>()
+
+        for (ev in events) {
+            val isWindowsBrowserExe =
+                (ev.platform == com.example.model.DevicePlatform.WINDOWS.name ||
+                    ev.eventSource == ActivityEventSource.WINDOWS_AGENT.name) &&
+                    ev.applicationIdentifier.trim().lowercase() in WINDOWS_BROWSER_EXECUTABLES
+            if (isWindowsBrowserExe && ev.dateKey in browserDates) {
+                continue
+            }
+            val dedupeKey = ev.id.ifBlank {
+                "${ev.deviceId}|${ev.dateKey}|${ev.platform}|${ev.applicationIdentifier.lowercase()}|${ev.domain.lowercase()}|${ev.startedAt}"
+            }
+            if (seenKeys.add(dedupeKey)) {
+                filtered.add(ev)
+            }
+        }
+        return filtered
+    }
+
+    fun effectiveNonOverlappingSeconds(events: List<ActivityEvent>): Long {
+        if (events.isEmpty()) return 0L
+        // Stage 1: Within each (dateKey, deviceId, platform, app/domain), collapse cumulative
+        // daily rollups that share the same startedAt window into their latest/max snapshot.
+        val collapsedEvents = events
+            .groupBy { ev ->
+                val target = ev.domain.ifBlank { ev.applicationIdentifier }.lowercase()
+                "${ev.dateKey}|${ev.deviceId}|${ev.platform}|$target"
+            }
+            .values
+            .flatMap { bucket ->
+                val byStart = bucket.groupBy { it.startedAt }
+                byStart.values.map { sameStartEvents ->
+                    if (sameStartEvents.size == 1) {
+                        sameStartEvents.first()
+                    } else {
+                        sameStartEvents.maxWithOrNull(
+                            compareBy<ActivityEvent> { it.endedAt }.thenBy { it.durationSeconds }
+                        ) ?: sameStartEvents.first()
+                    }
+                }
+            }
+
+        // Stage 2: Per (dateKey, deviceId, platform), union overlapping [startedAt, endedAt]
+        // intervals so concurrent browser/desktop windows never double-count wall-clock time.
+        val byDeviceDay = collapsedEvents.groupBy { ev ->
+            "${ev.dateKey}|${ev.deviceId}|${ev.platform}"
+        }
+        return byDeviceDay.values.sumOf { devEvents ->
+            val withBounds = devEvents.filter { it.startedAt > 0L && it.endedAt > it.startedAt }
+            val unboundedSum = devEvents
+                .filter { it.startedAt <= 0L || it.endedAt <= it.startedAt }
+                .sumOf { it.durationSeconds.coerceIn(0L, 86400L) }
+
+            val boundedSum = when {
+                withBounds.isEmpty() -> 0L
+                withBounds.size == 1 -> withBounds.first().durationSeconds.coerceIn(0L, 86400L)
+                else -> {
+                    val sorted = withBounds.sortedBy { it.startedAt }
+                    var totalSec = 0L
+                    var curStart = sorted[0].startedAt
+                    var curEnd = sorted[0].endedAt
+                    var groupDurationSum = sorted[0].durationSeconds.coerceIn(0L, 86400L)
+                    for (i in 1 until sorted.size) {
+                        val item = sorted[i]
+                        val itemDur = item.durationSeconds.coerceIn(0L, 86400L)
+                        if (item.startedAt < curEnd) {
+                            curEnd = maxOf(curEnd, item.endedAt)
+                            groupDurationSum += itemDur
+                        } else {
+                            val spanSec = ((curEnd - curStart) / 1000L).coerceAtLeast(0L)
+                            totalSec += if (spanSec > 0L) minOf(groupDurationSum, spanSec) else groupDurationSum
+                            curStart = item.startedAt
+                            curEnd = item.endedAt
+                            groupDurationSum = itemDur
+                        }
+                    }
+                    val lastSpanSec = ((curEnd - curStart) / 1000L).coerceAtLeast(0L)
+                    totalSec += if (lastSpanSec > 0L) minOf(groupDurationSum, lastSpanSec) else groupDurationSum
+                    totalSec
+                }
+            }
+            (boundedSum + unboundedSum).coerceIn(0L, 86400L)
+        }
+    }
+
     fun buildAnalytics(
         subjects: List<StudySubject>,
         topics: List<StudyTopic>,
@@ -84,7 +197,8 @@ object ProgressAnalyticsEngine {
     ): FullProgressAnalytics {
         val target = dailyTargetMinutes.coerceAtLeast(15)
         val logsByDate = logs.groupBy { it.dateKey }
-        val eventsByDate = activityEvents.groupBy { it.dateKey }
+        val deduplicatedEvents = deduplicateActivityEvents(activityEvents)
+        val eventsByDate = deduplicatedEvents.groupBy { it.dateKey }
 
         val thirtyDayPoints = trailing30Keys.map { dateKey ->
             val dayLogs = logsByDate[dateKey].orEmpty()
@@ -105,15 +219,19 @@ object ProgressAnalyticsEngine {
                 logDistractionMin += log.distractionMinutes.toInt()
             }
 
-            val deviceStudySec = dayEvents.filter { ev ->
-                val cat = ActivityCategory.fromWire(ev.activityCategory)
-                cat == ActivityCategory.STUDY || cat == ActivityCategory.PRODUCTIVE
-            }.sumOf { it.durationSeconds }
+            val deviceStudySec = effectiveNonOverlappingSeconds(
+                dayEvents.filter { ev ->
+                    val cat = ActivityCategory.fromWire(ev.activityCategory)
+                    cat == ActivityCategory.STUDY || cat == ActivityCategory.PRODUCTIVE
+                }
+            )
 
-            val deviceDistractionSec = dayEvents.filter { ev ->
-                val cat = ActivityCategory.fromWire(ev.activityCategory)
-                cat == ActivityCategory.DISTRACTION || cat == ActivityCategory.BLOCKED
-            }.sumOf { it.durationSeconds }
+            val deviceDistractionSec = effectiveNonOverlappingSeconds(
+                dayEvents.filter { ev ->
+                    val cat = ActivityCategory.fromWire(ev.activityCategory)
+                    cat == ActivityCategory.DISTRACTION || cat == ActivityCategory.BLOCKED
+                }
+            )
 
             val verifiedMin = (verifiedFocusSec / 60L).toInt()
             val manualMin = (manualSec / 60L).toInt()
@@ -202,7 +320,7 @@ object ProgressAnalyticsEngine {
         }.sortedByDescending { it.deficitMinutes }
 
         val trendDirection = when {
-            logs.isEmpty() && activityEvents.isEmpty() -> TrendDirection.NO_DATA
+            logs.isEmpty() && deduplicatedEvents.isEmpty() -> TrendDirection.NO_DATA
             deltaPercent >= 12 || (consistency7 >= 70 && consecutiveMissed == 0) -> TrendDirection.IMPROVING
             deltaPercent <= -15 || consecutiveMissed >= 3 -> TrendDirection.SLIPPING
             else -> TrendDirection.STEADY
@@ -215,15 +333,16 @@ object ProgressAnalyticsEngine {
         val manualWeekMin = (weekStudyLogs
             .filter { ActivityEventSource.fromWire(it.source) == ActivityEventSource.MANUAL }
             .sumOf { it.effectiveStudySeconds() } / 60L).toInt()
-        val deviceDistractionWeekMin = (activityEvents
-            .filter { it.dateKey in weekDateSet }
-            .filter {
-                val c = ActivityCategory.fromWire(it.activityCategory)
-                c == ActivityCategory.DISTRACTION || c == ActivityCategory.BLOCKED
-            }
-            .sumOf { it.durationSeconds } / 60L).toInt()
+        val deviceDistractionWeekMin = (effectiveNonOverlappingSeconds(
+            deduplicatedEvents
+                .filter { it.dateKey in weekDateSet }
+                .filter {
+                    val c = ActivityCategory.fromWire(it.activityCategory)
+                    c == ActivityCategory.DISTRACTION || c == ActivityCategory.BLOCKED
+                }
+        ) / 60L).toInt()
 
-        val timeline = buildTimeline(logs, activityEvents)
+        val timeline = buildTimeline(logs, deduplicatedEvents)
 
         return FullProgressAnalytics(
             thirtyDayPoints = thirtyDayPoints,

@@ -2,22 +2,18 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>Focus Shield — Sprout NOVA</title>
-  <style>
-    body { font-family: system-ui, sans-serif; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; background: #F7FAF8; color: #1A241E; }
-    .panel { max-width: 440px; background: #fff; border: 1px solid #D9E6DF; border-radius: 20px; padding: 32px; text-align: center; }
-    h1 { color: #2E7D5B; margin-top: 0; }
-    button { width: 100%; padding: 12px; border-radius: 10px; border: none; font-weight: 600; cursor: pointer; margin-top: 10px; }
-    .primary { background: #2E7D5B; color: #fff; }
-    .secondary { background: #E4EFE9; color: #1A241E; }
-  </style>
+  <title>NOVA Focus Shield</title>
+  <link rel="stylesheet" href="styles.css" />
 </head>
-<body>
-  <div class="panel">
-    <h1>NOVA Focus Shield</h1>
-    <p id="msg">This domain is blocked while your Focus Shield is armed.</p>
-    <button id="backBtn" class="primary">Close Distraction Tab</button>
-    <button id="bypassBtn" class="secondary">2-Min Emergency Bypass</button>
+<body class="blocked-body">
+  <div class="card" style="max-width: 440px; text-align: center; padding: 28px;">
+    <span class="badge badge-indigo">Focus Shield Active</span>
+    <h1 style="margin-top: 12px; font-size: 22px;">Stay Locked In</h1>
+    <p id="msg" style="margin: 12px 0 18px;">
+      This distraction domain is paused while your Focus Shield is armed.
+    </p>
+    <button id="backBtn" class="btn-primary">Return to Study (Close Tab)</button>
+    <button id="bypassBtn" class="btn-secondary">2-Minute Emergency Bypass</button>
   </div>
   <script src="blocked.js"></script>
 </body>

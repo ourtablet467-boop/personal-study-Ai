@@ -30,11 +30,11 @@ service cloud.firestore {
     }
 
     function isValidPlatform(p) {
-      return p in ['ANDROID', 'WINDOWS', 'BROWSER'];
+      return p in ['ANDROID', 'WINDOWS', 'BROWSER', 'WEB_DESK'];
     }
 
     function isValidEventSource(src) {
-      return src in ['FOCUS_TIMER', 'MANUAL', 'ANDROID_USAGE', 'WINDOWS_AGENT', 'BROWSER_EXTENSION'];
+      return src in ['FOCUS_TIMER', 'MANUAL', 'ANDROID_USAGE', 'WINDOWS_AGENT', 'BROWSER_EXTENSION', 'NOVA_DESK'];
     }
 
     function isValidSessionStatus(st) {
@@ -125,6 +125,15 @@ service cloud.firestore {
              data.messageType in ['CHAT', 'CHECK_IN', 'MOTIVATION', 'INTERVENTION', 'WEEKLY_ANALYSIS'];
     }
 
+    function isDeviceRevoked(userId, devId) {
+      return devId is string &&
+             devId.size() >= 1 &&
+             exists(/databases/$(database)/documents/users/$(userId)/devices/$(devId)) &&
+             ('revokedAt' in get(/databases/$(database)/documents/users/$(userId)/devices/$(devId)).data) &&
+             get(/databases/$(database)/documents/users/$(userId)/devices/$(devId)).data.revokedAt is int &&
+             get(/databases/$(database)/documents/users/$(userId)/devices/$(devId)).data.revokedAt > 0;
+    }
+
     function isValidDeviceRegistration(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              isValidId(data.deviceId) &&
@@ -132,6 +141,12 @@ service cloud.firestore {
              data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 80 &&
              data.monitoringEnabled is bool &&
              data.shieldEnabled is bool &&
+             (!('monitoringPaused' in data) || data.monitoringPaused is bool) &&
+             (!('permissionStatus' in data) || (data.permissionStatus in ['GRANTED', 'UNAVAILABLE', 'DENIED'])) &&
+             (!('appVersion' in data) || (data.appVersion is string && data.appVersion.size() >= 1 && data.appVersion.size() <= 32)) &&
+             (!('deviceSchemaVersion' in data) || (data.deviceSchemaVersion is int && data.deviceSchemaVersion >= 1 && data.deviceSchemaVersion <= 100)) &&
+             (!('lastSeenAt' in data) || (data.lastSeenAt is int && data.lastSeenAt >= 0)) &&
+             (!('revokedAt' in data) || (data.revokedAt is int && data.revokedAt >= 0)) &&
              data.lastSyncAt is timestamp && data.lastSyncAt <= request.time;
     }
 
@@ -174,6 +189,26 @@ service cloud.firestore {
              data.distractionMinutes is int && data.distractionMinutes >= 0 && data.distractionMinutes <= 360 &&
              data.startedEpochMs is int && data.startedEpochMs >= 0 &&
              data.deviceId is string && data.deviceId.size() <= 128;
+    }
+
+    function isValidFocusLease(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             isValidId(data.sessionId) &&
+             isValidId(data.subjectId) &&
+             data.subjectName is string && data.subjectName.size() >= 1 && data.subjectName.size() <= 80 &&
+             data.topicTitle is string && data.topicTitle.size() <= 120 &&
+             data.targetMinutes is int && data.targetMinutes >= 1 && data.targetMinutes <= 360 &&
+             isValidSessionStatus(data.status) &&
+             data.source in ['FOCUS_TIMER', 'NOVA_DESK'] &&
+             data.accumulatedSeconds is int && data.accumulatedSeconds >= 0 && data.accumulatedSeconds <= 43200 &&
+             data.distractionMinutes is int && data.distractionMinutes >= 0 && data.distractionMinutes <= 360 &&
+             data.startedEpochMs is int && data.startedEpochMs >= 0 &&
+             isValidId(data.ownerDeviceId) &&
+             isValidPlatform(data.ownerPlatform) &&
+             data.ownerDeviceName is string && data.ownerDeviceName.size() >= 1 && data.ownerDeviceName.size() <= 80 &&
+             data.lastHeartbeatAt is int && data.lastHeartbeatAt >= 0 &&
+             data.leaseExpiresAt is int && data.leaseExpiresAt >= data.lastHeartbeatAt &&
+             data.transferVersion is int && data.transferVersion >= 1 && data.transferVersion <= 1000000;
     }
 
     function isValidDailySummary(data) {
@@ -431,7 +466,13 @@ service cloud.firestore {
                          incoming().userId == request.auth.uid &&
                          incoming().deviceId == deviceId &&
                          incoming().keys().hasAll(['userId', 'deviceId', 'platform', 'deviceName', 'monitoringEnabled', 'shieldEnabled', 'lastSyncAt', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['userId', 'deviceId', 'platform', 'deviceName', 'monitoringEnabled', 'shieldEnabled', 'lastSyncAt', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'deviceId', 'platform', 'deviceName',
+                           'monitoringEnabled', 'shieldEnabled', 'monitoringPaused', 'permissionStatus',
+                           'appVersion', 'deviceSchemaVersion', 'lastSeenAt', 'revokedAt',
+                           'lastSyncAt', 'createdAt', 'updatedAt'
+                         ]) &&
+                         (!('revokedAt' in incoming()) || incoming().revokedAt == 0) &&
                          incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
                          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                          isValidDeviceRegistration(incoming());
@@ -443,8 +484,14 @@ service cloud.firestore {
                          incoming().deviceId == existing().deviceId &&
                          incoming().platform == existing().platform &&
                          incoming().createdAt == existing().createdAt &&
+                         (!('revokedAt' in existing()) || existing().revokedAt == 0 || (('revokedAt' in incoming()) && incoming().revokedAt == existing().revokedAt)) &&
+                         (!('revokedAt' in incoming()) || incoming().revokedAt == 0 || (incoming().monitoringEnabled == false && incoming().shieldEnabled == false)) &&
                          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['deviceName', 'monitoringEnabled', 'shieldEnabled', 'lastSyncAt', 'updatedAt']);
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'deviceName', 'monitoringEnabled', 'shieldEnabled', 'monitoringPaused',
+                           'permissionStatus', 'appVersion', 'deviceSchemaVersion',
+                           'lastSeenAt', 'revokedAt', 'lastSyncAt', 'updatedAt'
+                         ]);
 
         allow delete: if isOwner(userId) && isValidId(deviceId);
       }
@@ -456,6 +503,7 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
                          isValidId(eventId) &&
                          incoming().userId == request.auth.uid &&
+                         !isDeviceRevoked(userId, incoming().deviceId) &&
                          incoming().keys().hasAll([
                            'userId', 'deviceId', 'platform', 'applicationIdentifier', 'domain',
                            'activityCategory', 'dateKey', 'startedAt', 'endedAt', 'durationSeconds',
@@ -472,11 +520,18 @@ service cloud.firestore {
 
         allow update: if isOwner(userId) &&
                          isValidId(eventId) &&
+                         !isDeviceRevoked(userId, existing().deviceId) &&
                          isValidActivityEvent(incoming()) &&
                          incoming().userId == existing().userId &&
                          incoming().deviceId == existing().deviceId &&
                          incoming().platform == existing().platform &&
                          incoming().eventSource == existing().eventSource &&
+                         incoming().dateKey == existing().dateKey &&
+                         incoming().applicationIdentifier == existing().applicationIdentifier &&
+                         incoming().domain == existing().domain &&
+                         incoming().startedAt == existing().startedAt &&
+                         incoming().endedAt >= existing().endedAt &&
+                         incoming().durationSeconds >= existing().durationSeconds &&
                          incoming().createdAt == existing().createdAt &&
                          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['activityCategory', 'endedAt', 'durationSeconds', 'syncTimestamp', 'updatedAt']);
@@ -518,6 +573,7 @@ service cloud.firestore {
                          isValidId(sessionId) &&
                          incoming().userId == request.auth.uid &&
                          incoming().sessionId == sessionId &&
+                         !isDeviceRevoked(userId, incoming().deviceId) &&
                          incoming().keys().hasAll([
                            'userId', 'sessionId', 'subjectId', 'subjectName', 'topicTitle',
                            'targetMinutes', 'status', 'source', 'accumulatedSeconds',
@@ -534,6 +590,7 @@ service cloud.firestore {
 
         allow update: if isOwner(userId) &&
                          isValidId(sessionId) &&
+                         !isDeviceRevoked(userId, existing().deviceId) &&
                          isValidActiveSession(incoming()) &&
                          incoming().userId == existing().userId &&
                          incoming().sessionId == existing().sessionId &&
@@ -543,6 +600,57 @@ service cloud.firestore {
                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'accumulatedSeconds', 'distractionMinutes', 'updatedAt']);
 
         allow delete: if isOwner(userId) && isValidId(sessionId);
+      }
+
+      match /focusLeases/{leaseId} {
+        allow get: if isOwner(userId) && leaseId == 'active';
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         leaseId == 'active' &&
+                         incoming().userId == request.auth.uid &&
+                         !isDeviceRevoked(userId, incoming().ownerDeviceId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'sessionId', 'subjectId', 'subjectName', 'topicTitle',
+                           'targetMinutes', 'status', 'source', 'accumulatedSeconds',
+                           'distractionMinutes', 'startedEpochMs', 'ownerDeviceId',
+                           'ownerPlatform', 'ownerDeviceName', 'lastHeartbeatAt', 'leaseExpiresAt',
+                           'transferVersion', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'sessionId', 'subjectId', 'subjectName', 'topicTitle',
+                           'targetMinutes', 'status', 'source', 'accumulatedSeconds',
+                           'distractionMinutes', 'startedEpochMs', 'ownerDeviceId',
+                           'ownerPlatform', 'ownerDeviceName', 'lastHeartbeatAt', 'leaseExpiresAt',
+                           'transferVersion', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidFocusLease(incoming());
+
+        allow update: if isOwner(userId) &&
+                         leaseId == 'active' &&
+                         !isDeviceRevoked(userId, incoming().ownerDeviceId) &&
+                         isValidFocusLease(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().transferVersion >= existing().transferVersion &&
+                         (
+                           incoming().ownerDeviceId == existing().ownerDeviceId ||
+                           existing().status in ['COMPLETED', 'INTERRUPTED', 'CANCELLED'] ||
+                           existing().leaseExpiresAt <= request.time.toMillis() ||
+                           incoming().transferVersion == existing().transferVersion + 1
+                         ) &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'sessionId', 'subjectId', 'subjectName', 'topicTitle',
+                           'targetMinutes', 'status', 'source', 'accumulatedSeconds',
+                           'distractionMinutes', 'startedEpochMs', 'ownerDeviceId',
+                           'ownerPlatform', 'ownerDeviceName', 'lastHeartbeatAt', 'leaseExpiresAt',
+                           'transferVersion', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && leaseId == 'active';
       }
 
       match /dailySummaries/{dateKey} {

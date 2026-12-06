@@ -15,6 +15,7 @@ import com.example.alarm.WakeAlarmScheduler
 import com.example.core.DateUtils
 import com.example.core.FocusTimerPersistence
 import com.example.core.FullProgressAnalytics
+import com.example.core.OfflinePendingFocusRecord
 import com.example.core.PersistedFocusSession
 import com.example.core.ProgressAnalyticsEngine
 import com.example.data.AcademicMemoryRepository
@@ -40,8 +41,12 @@ import com.example.model.CompanionMessage
 import com.example.model.CompanionMood
 import com.example.model.DailySummaryRecord
 import com.example.model.DayOfWeekKey
+import com.example.model.DevicePermissionStatus
 import com.example.model.DevicePlatform
+import com.example.model.DeviceRegistration
+import com.example.model.FocusLeaseOutcome
 import com.example.model.FocusOutcome
+import com.example.model.FocusSessionLease
 import com.example.model.FocusSessionStatus
 import com.example.model.MemoryCategory
 import com.example.model.MemorySource
@@ -120,7 +125,29 @@ data class FocusSessionState(
     val topicTitle: String = "",
     val targetMinutes: Int = 25,
     val elapsedSeconds: Long = 0L,
-    val distractionMinutes: Int = 0
+    val distractionMinutes: Int = 0,
+    val isOfflineOnly: Boolean = false,
+    val ownerDeviceName: String = "",
+    val transferVersion: Long = 1L
+)
+
+data class FocusConflictPrompt(
+    val requestedSubjectId: String,
+    val requestedSubjectName: String,
+    val requestedTopicTitle: String,
+    val requestedTargetMinutes: Int,
+    val existingLease: FocusSessionLease
+)
+
+enum class OfflineConflictResolution {
+    KEEP_BOTH,
+    MERGE_NON_OVERLAPPING,
+    DISCARD_LOCAL
+}
+
+data class OfflineConflictPrompt(
+    val pendingRecord: OfflinePendingFocusRecord,
+    val overlappingLogs: List<StudyLog>
 )
 
 data class PlatformStatusSnapshot(
@@ -411,7 +438,44 @@ class StudyViewModel(
     private val _wakeAlarmAiGenerating = MutableStateFlow(false)
     val wakeAlarmAiGenerating: StateFlow<Boolean> = _wakeAlarmAiGenerating.asStateFlow()
 
+    val devicesState: StateFlow<List<DeviceRegistration>> = repository.observeDevices(currentUserId)
+        .catch { error ->
+            if (error is CancellationException) throw error
+            Log.w(TAG, "Devices flow error: ${error.message}")
+            emit(emptyList())
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            initialValue = emptyList()
+        )
+
+    val activeFocusLeaseState: StateFlow<FocusSessionLease?> = repository.observeActiveFocusLease(currentUserId)
+        .catch { error ->
+            if (error is CancellationException) throw error
+            Log.w(TAG, "Focus lease flow error: ${error.message}")
+            emit(null)
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            initialValue = null
+        )
+
+    private val _focusConflictPrompt = MutableStateFlow<FocusConflictPrompt?>(null)
+    val focusConflictPrompt: StateFlow<FocusConflictPrompt?> = _focusConflictPrompt.asStateFlow()
+
+    private val _offlinePendingSessions = MutableStateFlow<List<OfflinePendingFocusRecord>>(emptyList())
+    val offlinePendingSessions: StateFlow<List<OfflinePendingFocusRecord>> = _offlinePendingSessions.asStateFlow()
+
+    private val _offlineConflictPrompt = MutableStateFlow<OfflineConflictPrompt?>(null)
+    val offlineConflictPrompt: StateFlow<OfflineConflictPrompt?> = _offlineConflictPrompt.asStateFlow()
+
+    private val _localDeviceId = MutableStateFlow("android_device")
+    val localDeviceId: StateFlow<String> = _localDeviceId.asStateFlow()
+
     private var timerJob: Job? = null
+    private var leaseAcquireJob: Job? = null
     private var transientReactionJob: Job? = null
     private var platformRefreshJob: Job? = null
     private var sideEffectSyncJob: Job? = null
@@ -430,9 +494,80 @@ class StudyViewModel(
         emitNovaEvent(NovaAppEvent.APP_OPENED)
         viewModelScope.launch(Dispatchers.IO) {
             deviceId = timerPersistence?.getOrCreateDeviceId() ?: "android_device"
+            _localDeviceId.value = deviceId
+            _offlinePendingSessions.value = timerPersistence?.loadOfflinePendingQueue().orEmpty()
             repository.ensureUserProfile(defaultDisplayName)
             restorePersistedFocusSessionIfAny()
             refreshPlatformStatusInternal(latestProfile, latestRules)
+            syncCurrentDeviceRegistration()
+        }
+        viewModelScope.launch {
+            activeFocusLeaseState.collect { remoteLease ->
+                handleRemoteLeaseUpdate(remoteLease)
+            }
+        }
+        viewModelScope.launch {
+            dashboardState.collect { state ->
+                val now = System.currentTimeMillis()
+                if (state is UiState.Success &&
+                    _offlinePendingSessions.value.isNotEmpty() &&
+                    _offlineConflictPrompt.value == null &&
+                    (now - lastAutoReconcileAttemptMs) >= 30_000L
+                ) {
+                    lastAutoReconcileAttemptMs = now
+                    reconcileOfflinePendingQueue(state.data.studyLogs)
+                }
+            }
+        }
+    }
+
+    @Volatile private var lastAutoReconcileAttemptMs: Long = 0L
+
+    private fun resolveDevicePermissionStatus(profile: UserProfile?): DevicePermissionStatus {
+        val wantsMonitor = profile?.activityMonitorHookEnabled == true
+        val wantsShield = profile?.appBlockHookEnabled == true
+        val hasUsage = platformBridge.hasUsagePermission()
+        val hasAccess = platformBridge.hasAccessibilityPermission()
+        return when {
+            wantsMonitor && !hasUsage -> DevicePermissionStatus.DENIED
+            wantsShield && !hasAccess -> DevicePermissionStatus.UNAVAILABLE
+            !wantsMonitor && !wantsShield && !hasUsage -> DevicePermissionStatus.UNAVAILABLE
+            else -> DevicePermissionStatus.GRANTED
+        }
+    }
+
+    private suspend fun syncCurrentDeviceRegistration() {
+        val profile = latestProfile
+        val devName = timerPersistence?.getDeviceDisplayName() ?: "Android Device"
+        repository.upsertDeviceRegistration(
+            deviceId = deviceId,
+            deviceName = devName,
+            monitoringEnabled = profile?.activityMonitorHookEnabled ?: false,
+            shieldEnabled = profile?.appBlockHookEnabled ?: false,
+            monitoringPaused = platformBridge.isMonitoringPaused(),
+            permissionStatus = resolveDevicePermissionStatus(profile),
+            lastSeenAt = System.currentTimeMillis()
+        )
+    }
+
+    private suspend fun handleRemoteLeaseUpdate(remoteLease: FocusSessionLease?) {
+        val active = persistedSession ?: return
+        if (active.offlinePendingSync || remoteLease == null) return
+        if (remoteLease.sessionId != active.sessionId) return
+        if (remoteLease.isTerminal()) return
+        if (remoteLease.ownerDeviceId.isNotBlank() &&
+            remoteLease.ownerDeviceId != deviceId &&
+            !remoteLease.isExpired()
+        ) {
+            // Cleanly step down without logging duplicate StudyLog
+            timerJob?.cancel()
+            persistedSession = null
+            platformBridge.disarmFocusShield()
+            _focusState.value = FocusSessionState()
+            timerPersistence?.clear()
+            refreshPlatformStatus()
+            val targetLabel = remoteLease.ownerDeviceName.ifBlank { remoteLease.ownerPlatform }
+            _actionBanner.value = "Focus session transferred to $targetLabel."
         }
     }
 
@@ -602,6 +737,9 @@ class StudyViewModel(
         platformBridge.setMonitoringPaused(nextPaused)
         platformBridge.syncMonitoringWorker(profile.activityMonitorHookEnabled)
         refreshPlatformStatus(profile, rules)
+        viewModelScope.launch(Dispatchers.IO) {
+            syncCurrentDeviceRegistration()
+        }
         _actionBanner.value = if (nextPaused) {
             "Activity monitoring paused temporarily."
         } else {
@@ -612,6 +750,7 @@ class StudyViewModel(
     fun syncDeviceUsageNow(data: StudyDashboardData) {
         viewModelScope.launch {
             if (!platformBridge.hasUsagePermission()) {
+                syncCurrentDeviceRegistration()
                 _actionBanner.value = "Grant Android Usage Access first to collect foreground app telemetry."
                 return@launch
             }
@@ -632,14 +771,54 @@ class StudyViewModel(
                 androidBridge.usageMonitor.markSynced()
                 repository.upsertDeviceRegistration(
                     deviceId = deviceId,
-                    deviceName = timerPersistence?.getDeviceDisplayName() ?: "Android Tablet",
+                    deviceName = timerPersistence?.getDeviceDisplayName() ?: "Android Device",
                     monitoringEnabled = data.profile.activityMonitorHookEnabled,
-                    shieldEnabled = data.profile.appBlockHookEnabled
+                    shieldEnabled = data.profile.appBlockHookEnabled,
+                    monitoringPaused = platformBridge.isMonitoringPaused(),
+                    permissionStatus = resolveDevicePermissionStatus(data.profile),
+                    lastSeenAt = System.currentTimeMillis()
                 )
                 refreshPlatformStatus(data.profile, data.appRules)
                 _actionBanner.value = "Synced ${events.size} foreground app summaries."
             } else {
                 _actionBanner.value = res.exceptionOrNull()?.localizedMessage ?: "Failed to sync usage events."
+            }
+        }
+    }
+
+    fun renameDevice(targetDeviceId: String, newName: String) {
+        viewModelScope.launch {
+            val res = repository.renameDevice(targetDeviceId, newName)
+            _actionBanner.value = if (res.isSuccess) {
+                "Device renamed to ${newName.trim()}."
+            } else {
+                res.exceptionOrNull()?.localizedMessage ?: "Could not rename device."
+            }
+        }
+    }
+
+    fun revokeDevice(targetDeviceId: String) {
+        viewModelScope.launch {
+            val res = repository.revokeDevice(targetDeviceId)
+            _actionBanner.value = if (res.isSuccess) {
+                if (targetDeviceId == deviceId) {
+                    platformBridge.setMonitoringPaused(true)
+                    platformBridge.disarmFocusShield()
+                }
+                "Device revoked. Future sync and focus leases from that device are blocked."
+            } else {
+                res.exceptionOrNull()?.localizedMessage ?: "Could not revoke device."
+            }
+        }
+    }
+
+    fun removeDevice(targetDeviceId: String) {
+        viewModelScope.launch {
+            val res = repository.removeDevice(targetDeviceId)
+            _actionBanner.value = if (res.isSuccess) {
+                "Device removed from registry."
+            } else {
+                res.exceptionOrNull()?.localizedMessage ?: "Could not remove device."
             }
         }
     }
@@ -1080,7 +1259,7 @@ class StudyViewModel(
         }
     }
 
-    // --- Persistent Focus Session Timer ---
+    // --- Persistent Focus Session Timer + Cross-Device Lease ---
 
     private suspend fun restorePersistedFocusSessionIfAny() {
         val loaded = timerPersistence?.loadActiveOrPaused() ?: return
@@ -1096,7 +1275,9 @@ class StudyViewModel(
             topicTitle = loaded.topicTitle,
             targetMinutes = loaded.targetMinutes,
             elapsedSeconds = elapsed,
-            distractionMinutes = loaded.distractionMinutes
+            distractionMinutes = loaded.distractionMinutes,
+            isOfflineOnly = loaded.offlinePendingSync,
+            ownerDeviceName = timerPersistence?.getDeviceDisplayName() ?: "Android Device"
         )
         if (loaded.status == FocusSessionStatus.ACTIVE) {
             platformBridge.armFocusShield(loaded.subjectName, loaded.targetMinutes, latestRules)
@@ -1106,69 +1287,193 @@ class StudyViewModel(
         }
     }
 
+    fun dismissFocusConflict() {
+        _focusConflictPrompt.value = null
+    }
+
     fun openFocusSession(
         subjectId: String,
         subjectName: String,
         topicTitle: String = "",
         targetMinutes: Int = 25
     ) {
+        if (persistedSession != null || leaseAcquireJob?.isActive == true) {
+            return
+        }
+        val cleanSubjectId = subjectId.ifBlank { "general_focus" }
+        val cleanSubject = subjectName.ifBlank { "General Study" }
+        val cleanTarget = targetMinutes.coerceIn(5, 180)
+        val devName = timerPersistence?.getDeviceDisplayName() ?: "Android Device"
+        val sessionId = "focus_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+        val nowWall = System.currentTimeMillis()
+
+        leaseAcquireJob = viewModelScope.launch {
+            val outcome = repository.acquireFocusLease(
+                sessionId = sessionId,
+                subjectId = cleanSubjectId,
+                subjectName = cleanSubject,
+                topicTitle = topicTitle,
+                targetMinutes = cleanTarget,
+                localDeviceId = deviceId,
+                localDeviceName = devName,
+                startedEpochMs = nowWall
+            )
+            when (outcome) {
+                is FocusLeaseOutcome.Acquired -> {
+                    startLocalFocusFromLease(outcome.lease, offlineOnly = false)
+                }
+
+                is FocusLeaseOutcome.Conflict -> {
+                    _focusConflictPrompt.value = FocusConflictPrompt(
+                        requestedSubjectId = cleanSubjectId,
+                        requestedSubjectName = cleanSubject,
+                        requestedTopicTitle = topicTitle,
+                        requestedTargetMinutes = cleanTarget,
+                        existingLease = outcome.activeLease
+                    )
+                }
+
+                is FocusLeaseOutcome.OfflineLocalOnly -> {
+                    val offlineLease = FocusSessionLease(
+                        sessionId = sessionId,
+                        userId = currentUserId,
+                        subjectId = cleanSubjectId,
+                        subjectName = cleanSubject,
+                        topicTitle = topicTitle,
+                        targetMinutes = cleanTarget.toLong(),
+                        status = FocusSessionStatus.ACTIVE.name,
+                        accumulatedSeconds = 0L,
+                        distractionMinutes = 0L,
+                        startedEpochMs = nowWall,
+                        ownerDeviceId = deviceId,
+                        ownerPlatform = DevicePlatform.ANDROID.name,
+                        ownerDeviceName = devName,
+                        transferVersion = 1L
+                    )
+                    startLocalFocusFromLease(offlineLease, offlineOnly = true)
+                    _actionBanner.value = "Offline mode: local focus timer running (will reconcile on reconnect)."
+                }
+
+                is FocusLeaseOutcome.Error -> {
+                    _actionBanner.value = outcome.message
+                }
+            }
+        }
+    }
+
+    fun transferFocusSessionHere(lease: FocusSessionLease) {
+        _focusConflictPrompt.value = null
+        if (leaseAcquireJob?.isActive == true) return
+        val devName = timerPersistence?.getDeviceDisplayName() ?: "Android Device"
+
+        leaseAcquireJob = viewModelScope.launch {
+            val outcome = repository.transferFocusLeaseToDevice(
+                expectedSessionId = lease.sessionId,
+                expectedVersion = lease.transferVersion,
+                localDeviceId = deviceId,
+                localDeviceName = devName
+            )
+            when (outcome) {
+                is FocusLeaseOutcome.Acquired -> {
+                    startLocalFocusFromLease(outcome.lease, offlineOnly = false)
+                    _actionBanner.value = "Transferred '${outcome.lease.subjectName}' to this device."
+                }
+
+                is FocusLeaseOutcome.Conflict -> {
+                    _focusConflictPrompt.value = FocusConflictPrompt(
+                        requestedSubjectId = outcome.activeLease.subjectId,
+                        requestedSubjectName = outcome.activeLease.subjectName,
+                        requestedTopicTitle = outcome.activeLease.topicTitle,
+                        requestedTargetMinutes = outcome.activeLease.targetMinutes.toInt().coerceIn(5, 180),
+                        existingLease = outcome.activeLease
+                    )
+                }
+
+                is FocusLeaseOutcome.OfflineLocalOnly -> {
+                    _actionBanner.value = "Connect to the internet to transfer an active focus session."
+                }
+
+                is FocusLeaseOutcome.Error -> {
+                    _actionBanner.value = outcome.message
+                }
+            }
+        }
+    }
+
+    private suspend fun startLocalFocusFromLease(
+        lease: FocusSessionLease,
+        offlineOnly: Boolean
+    ) {
         timerJob?.cancel()
         val nowElapsed = SystemClock.elapsedRealtime()
         val nowWall = System.currentTimeMillis()
-        val sessionId = "focus_${UUID.randomUUID().toString().replace("-", "").take(12)}"
-        val cleanSubject = subjectName.ifBlank { "General Study" }
-        val cleanTarget = targetMinutes.coerceIn(5, 180)
+        val status = FocusSessionStatus.fromWire(lease.status).let {
+            if (it == FocusSessionStatus.PAUSED) FocusSessionStatus.PAUSED else FocusSessionStatus.ACTIVE
+        }
+        val cleanTarget = lease.targetMinutes.toInt().coerceIn(5, 180)
+        val cleanSubject = lease.subjectName.ifBlank { "General Study" }
 
         val session = PersistedFocusSession(
-            sessionId = sessionId,
-            subjectId = subjectId.ifBlank { "general_focus" },
+            sessionId = lease.sessionId,
+            subjectId = lease.subjectId.ifBlank { "general_focus" },
             subjectName = cleanSubject,
-            topicTitle = topicTitle,
+            topicTitle = lease.topicTitle,
             targetMinutes = cleanTarget,
-            status = FocusSessionStatus.ACTIVE,
-            accumulatedSeconds = 0L,
-            runAnchorElapsedMs = nowElapsed,
-            runAnchorWallMs = nowWall,
-            distractionMinutes = 0,
-            startedEpochMs = nowWall,
-            targetNotified = false
+            status = status,
+            accumulatedSeconds = lease.accumulatedSeconds.coerceAtLeast(0L),
+            runAnchorElapsedMs = if (status == FocusSessionStatus.ACTIVE) nowElapsed else 0L,
+            runAnchorWallMs = if (status == FocusSessionStatus.ACTIVE) nowWall else 0L,
+            distractionMinutes = lease.distractionMinutes.toInt().coerceIn(0, 360),
+            startedEpochMs = lease.startedEpochMs.takeIf { it > 0L } ?: nowWall,
+            targetNotified = false,
+            offlinePendingSync = offlineOnly
         )
         persistedSession = session
         _focusState.value = FocusSessionState(
-            sessionId = sessionId,
+            sessionId = lease.sessionId,
             isActive = true,
-            isRunning = true,
-            status = FocusSessionStatus.ACTIVE,
+            isRunning = status == FocusSessionStatus.ACTIVE,
+            status = status,
             subjectId = session.subjectId,
             subjectName = cleanSubject,
-            topicTitle = topicTitle,
+            topicTitle = lease.topicTitle,
             targetMinutes = cleanTarget,
-            elapsedSeconds = 0L,
-            distractionMinutes = 0
+            elapsedSeconds = session.accumulatedSeconds,
+            distractionMinutes = session.distractionMinutes,
+            isOfflineOnly = offlineOnly,
+            ownerDeviceName = lease.ownerDeviceName,
+            transferVersion = lease.transferVersion
         )
 
-        platformBridge.armFocusShield(cleanSubject, cleanTarget, latestRules)
+        if (status == FocusSessionStatus.ACTIVE) {
+            platformBridge.armFocusShield(cleanSubject, cleanTarget, latestRules)
+        } else {
+            platformBridge.disarmFocusShield()
+        }
         refreshPlatformStatus()
         emitNovaEvent(NovaAppEvent.FOCUS_STARTED)
-        viewModelScope.launch {
-            timerPersistence?.save(session)
+        timerPersistence?.save(session)
+
+        if (!offlineOnly) {
             repository.upsertActiveFocusSession(
                 ActiveFocusSessionRecord(
-                    sessionId = sessionId,
+                    sessionId = lease.sessionId,
                     subjectId = session.subjectId,
                     subjectName = cleanSubject,
-                    topicTitle = topicTitle,
+                    topicTitle = lease.topicTitle,
                     targetMinutes = cleanTarget.toLong(),
-                    status = FocusSessionStatus.ACTIVE.name,
+                    status = status.name,
                     source = ActivityEventSource.FOCUS_TIMER.name,
-                    accumulatedSeconds = 0L,
-                    distractionMinutes = 0L,
-                    startedEpochMs = nowWall,
+                    accumulatedSeconds = session.accumulatedSeconds,
+                    distractionMinutes = session.distractionMinutes.toLong(),
+                    startedEpochMs = session.startedEpochMs,
                     deviceId = deviceId
                 )
             )
         }
-        startTimerLoop()
+        if (status == FocusSessionStatus.ACTIVE) {
+            startTimerLoop()
+        }
     }
 
     fun toggleFocusRunning() {
@@ -1193,21 +1498,30 @@ class StudyViewModel(
         )
         viewModelScope.launch {
             timerPersistence?.save(next)
-            repository.upsertActiveFocusSession(
-                ActiveFocusSessionRecord(
+            if (!next.offlinePendingSync) {
+                repository.heartbeatFocusLease(
                     sessionId = next.sessionId,
-                    subjectId = next.subjectId,
-                    subjectName = next.subjectName,
-                    topicTitle = next.topicTitle,
-                    targetMinutes = next.targetMinutes.toLong(),
-                    status = next.status.name,
-                    source = ActivityEventSource.FOCUS_TIMER.name,
+                    status = next.status,
                     accumulatedSeconds = next.accumulatedSeconds,
-                    distractionMinutes = next.distractionMinutes.toLong(),
-                    startedEpochMs = next.startedEpochMs,
-                    deviceId = deviceId
+                    distractionMinutes = next.distractionMinutes,
+                    localDeviceId = deviceId
                 )
-            )
+                repository.upsertActiveFocusSession(
+                    ActiveFocusSessionRecord(
+                        sessionId = next.sessionId,
+                        subjectId = next.subjectId,
+                        subjectName = next.subjectName,
+                        topicTitle = next.topicTitle,
+                        targetMinutes = next.targetMinutes.toLong(),
+                        status = next.status.name,
+                        source = ActivityEventSource.FOCUS_TIMER.name,
+                        accumulatedSeconds = next.accumulatedSeconds,
+                        distractionMinutes = next.distractionMinutes.toLong(),
+                        startedEpochMs = next.startedEpochMs,
+                        deviceId = deviceId
+                    )
+                )
+            }
         }
         if (next.status == FocusSessionStatus.ACTIVE) startTimerLoop()
     }
@@ -1225,7 +1539,12 @@ class StudyViewModel(
     }
 
     fun cancelFocusSession() {
-        val activeId = persistedSession?.sessionId ?: _focusState.value.sessionId
+        val active = persistedSession
+        val activeId = active?.sessionId ?: _focusState.value.sessionId
+        val exactSeconds = active?.computeElapsedSeconds() ?: _focusState.value.elapsedSeconds
+        val distractionMin = active?.distractionMinutes ?: _focusState.value.distractionMinutes
+        val wasOffline = active?.offlinePendingSync ?: _focusState.value.isOfflineOnly
+
         timerJob?.cancel()
         persistedSession = null
         platformBridge.disarmFocusShield()
@@ -1234,7 +1553,14 @@ class StudyViewModel(
         emitNovaEvent(NovaAppEvent.FOCUS_ABANDONED)
         viewModelScope.launch {
             timerPersistence?.clear()
-            if (activeId.isNotBlank()) {
+            if (activeId.isNotBlank() && !wasOffline) {
+                repository.releaseFocusLease(
+                    sessionId = activeId,
+                    finalStatus = FocusSessionStatus.CANCELLED,
+                    accumulatedSeconds = exactSeconds,
+                    distractionMinutes = distractionMin,
+                    localDeviceId = deviceId
+                )
                 repository.deleteActiveFocusSession(activeId)
             }
         }
@@ -1261,13 +1587,25 @@ class StudyViewModel(
         val subjectId = current.subjectId.ifBlank { "general_focus" }
         val subjectName = current.subjectName.ifBlank { "Focused Study" }
         val sessionId = current.sessionId
+        val startedMs = active?.startedEpochMs ?: (System.currentTimeMillis() - (exactSeconds * 1000L))
+        val endedMs = System.currentTimeMillis()
+        val wasOffline = active?.offlinePendingSync ?: current.isOfflineOnly
+        val todayKey = DateUtils.todayDateKey()
+
         persistedSession = null
         _focusState.value = FocusSessionState()
         refreshPlatformStatus()
 
         viewModelScope.launch {
             timerPersistence?.clear()
-            if (sessionId.isNotBlank()) {
+            if (sessionId.isNotBlank() && !wasOffline) {
+                repository.releaseFocusLease(
+                    sessionId = sessionId,
+                    finalStatus = finalStatus,
+                    accumulatedSeconds = exactSeconds,
+                    distractionMinutes = current.distractionMinutes,
+                    localDeviceId = deviceId
+                )
                 repository.deleteActiveFocusSession(sessionId)
             }
             if (exactSeconds < 1L) {
@@ -1278,7 +1616,7 @@ class StudyViewModel(
                 subjectId = subjectId,
                 subjectName = subjectName,
                 topicTitle = current.topicTitle,
-                dateKey = DateUtils.todayDateKey(),
+                dateKey = todayKey,
                 studiedMinutes = elapsedMinutes,
                 distractionMinutes = current.distractionMinutes,
                 focusOutcome = outcome,
@@ -1289,21 +1627,182 @@ class StudyViewModel(
                 sessionId = sessionId,
                 deviceId = deviceId
             )
-            if (result.isFailure) {
-                _actionBanner.value = result.exceptionOrNull()?.localizedMessage ?: "Failed to save study log."
-            } else {
-                val dash = latestDashboard
-                val willMeetTarget = ((dash?.todayStudiedMinutes ?: 0) + elapsedMinutes.toInt()) >=
-                    (dash?.todayTargetMinutes ?: 120)
-                if (outcome == FocusOutcome.COMPLETED) {
-                    emitNovaEvent(
-                        if (willMeetTarget) NovaAppEvent.DAILY_TARGET_MET else NovaAppEvent.FOCUS_COMPLETED
-                    )
-                } else {
-                    emitNovaEvent(NovaAppEvent.MISSED_TARGET)
+            if (result.isFailure || wasOffline) {
+                val pending = OfflinePendingFocusRecord(
+                    sessionId = sessionId.ifBlank { "offline_${UUID.randomUUID().toString().replace("-", "").take(10)}" },
+                    subjectId = subjectId,
+                    subjectName = subjectName,
+                    topicTitle = current.topicTitle,
+                    dateKey = todayKey,
+                    studiedMinutes = elapsedMinutes,
+                    distractionMinutes = current.distractionMinutes,
+                    durationSeconds = exactSeconds,
+                    outcomeName = outcome.name,
+                    statusName = finalStatus.name,
+                    reflectionNote = reflectionNote,
+                    startedEpochMs = startedMs,
+                    endedEpochMs = endedMs,
+                    deviceId = deviceId
+                )
+                if (result.isFailure) {
+                    val queue = timerPersistence?.enqueueOfflinePending(pending).orEmpty()
+                    _offlinePendingSessions.value = queue
+                    _actionBanner.value = "Saved offline (${elapsedMinutes}m) — will reconcile & sync on reconnect."
+                    return@launch
                 }
-                val timeDesc = if (elapsedMinutes > 0) "${elapsedMinutes}m" else "${exactSeconds}s"
-                _actionBanner.value = "Logged $timeDesc (${finalStatus.name.lowercase()}) for $subjectName."
+            }
+
+            val dash = latestDashboard
+            val willMeetTarget = ((dash?.todayStudiedMinutes ?: 0) + elapsedMinutes) >=
+                (dash?.todayTargetMinutes ?: 120)
+            if (outcome == FocusOutcome.COMPLETED) {
+                emitNovaEvent(
+                    if (willMeetTarget) NovaAppEvent.DAILY_TARGET_MET else NovaAppEvent.FOCUS_COMPLETED
+                )
+            } else {
+                emitNovaEvent(NovaAppEvent.MISSED_TARGET)
+            }
+            val timeDesc = if (elapsedMinutes > 0) "${elapsedMinutes}m" else "${exactSeconds}s"
+            _actionBanner.value = "Logged $timeDesc (${finalStatus.name.lowercase()}) for $subjectName."
+        }
+    }
+
+    fun reconcileOfflinePendingSessionsNow() {
+        val logs = latestDashboard?.studyLogs.orEmpty()
+        viewModelScope.launch {
+            reconcileOfflinePendingQueue(logs)
+        }
+    }
+
+    private suspend fun reconcileOfflinePendingQueue(existingLogs: List<StudyLog>) {
+        val queue = timerPersistence?.loadOfflinePendingQueue().orEmpty()
+        _offlinePendingSessions.value = queue
+        if (queue.isEmpty()) return
+
+        for (pending in queue) {
+            if (existingLogs.any { it.sessionId == pending.sessionId || it.id == pending.sessionId }) {
+                _offlinePendingSessions.value = timerPersistence?.removeOfflinePending(pending.sessionId).orEmpty()
+                continue
+            }
+            val overlapping = findOverlappingLogs(pending, existingLogs)
+            if (overlapping.isNotEmpty()) {
+                _offlineConflictPrompt.value = OfflineConflictPrompt(pending, overlapping)
+                return
+            }
+            val syncRes = repository.recordStudyLog(
+                subjectId = pending.subjectId,
+                subjectName = pending.subjectName,
+                topicTitle = pending.topicTitle,
+                dateKey = pending.dateKey,
+                studiedMinutes = pending.studiedMinutes,
+                distractionMinutes = pending.distractionMinutes,
+                focusOutcome = FocusOutcome.fromWire(pending.outcomeName),
+                reflectionNote = pending.reflectionNote,
+                durationSeconds = pending.durationSeconds,
+                source = ActivityEventSource.FOCUS_TIMER,
+                status = FocusSessionStatus.fromWire(pending.statusName),
+                sessionId = pending.sessionId,
+                deviceId = pending.deviceId
+            )
+            if (syncRes.isSuccess) {
+                _offlinePendingSessions.value = timerPersistence?.removeOfflinePending(pending.sessionId).orEmpty()
+                _actionBanner.value = "Reconciled offline session (${pending.subjectName})."
+            } else {
+                break
+            }
+        }
+    }
+
+    private fun findOverlappingLogs(
+        pending: OfflinePendingFocusRecord,
+        logs: List<StudyLog>
+    ): List<StudyLog> {
+        if (pending.startedEpochMs <= 0L || pending.endedEpochMs <= pending.startedEpochMs) return emptyList()
+        return logs.filter { log ->
+            if (log.dateKey != pending.dateKey || log.sessionId == pending.sessionId) return@filter false
+            val logEndMs = log.createdAt?.toDate()?.time ?: return@filter false
+            val logDurMs = log.effectiveStudySeconds() * 1000L
+            if (logDurMs <= 0L) return@filter false
+            val logStartMs = (logEndMs - logDurMs).coerceAtLeast(0L)
+            maxOf(pending.startedEpochMs, logStartMs) < minOf(pending.endedEpochMs, logEndMs)
+        }
+    }
+
+    fun resolveOfflineConflict(
+        pending: OfflinePendingFocusRecord,
+        resolution: OfflineConflictResolution
+    ) {
+        val currentConflict = _offlineConflictPrompt.value
+        _offlineConflictPrompt.value = null
+        viewModelScope.launch {
+            when (resolution) {
+                OfflineConflictResolution.DISCARD_LOCAL -> {
+                    _offlinePendingSessions.value = timerPersistence?.removeOfflinePending(pending.sessionId).orEmpty()
+                    _actionBanner.value = "Discarded duplicate local offline session."
+                }
+
+                OfflineConflictResolution.KEEP_BOTH -> {
+                    val res = repository.recordStudyLog(
+                        subjectId = pending.subjectId,
+                        subjectName = pending.subjectName,
+                        topicTitle = pending.topicTitle,
+                        dateKey = pending.dateKey,
+                        studiedMinutes = pending.studiedMinutes,
+                        distractionMinutes = pending.distractionMinutes,
+                        focusOutcome = FocusOutcome.fromWire(pending.outcomeName),
+                        reflectionNote = pending.reflectionNote,
+                        durationSeconds = pending.durationSeconds,
+                        source = ActivityEventSource.FOCUS_TIMER,
+                        status = FocusSessionStatus.fromWire(pending.statusName),
+                        sessionId = pending.sessionId,
+                        deviceId = pending.deviceId
+                    )
+                    if (res.isSuccess) {
+                        _offlinePendingSessions.value = timerPersistence?.removeOfflinePending(pending.sessionId).orEmpty()
+                        _actionBanner.value = "Synced offline session (${pending.subjectName})."
+                    } else {
+                        _actionBanner.value = res.exceptionOrNull()?.localizedMessage ?: "Sync still pending."
+                    }
+                }
+
+                OfflineConflictResolution.MERGE_NON_OVERLAPPING -> {
+                    val overlaps = currentConflict?.overlappingLogs.orEmpty()
+                    val overlapSec = overlaps.sumOf { log ->
+                        val logEndMs = log.createdAt?.toDate()?.time ?: return@sumOf 0L
+                        val logStartMs = (logEndMs - (log.effectiveStudySeconds() * 1000L)).coerceAtLeast(0L)
+                        val oStart = maxOf(pending.startedEpochMs, logStartMs)
+                        val oEnd = minOf(pending.endedEpochMs, logEndMs)
+                        if (oEnd > oStart) ((oEnd - oStart) / 1000L) else 0L
+                    }
+                    val remainingSec = (pending.durationSeconds - overlapSec).coerceAtLeast(0L)
+                    if (remainingSec < 30L) {
+                        _offlinePendingSessions.value = timerPersistence?.removeOfflinePending(pending.sessionId).orEmpty()
+                        _actionBanner.value = "Offline session fully overlapped synced study; merged cleanly."
+                    } else {
+                        val mergedMin = PersistedFocusSession.wholeMinutesFromSeconds(remainingSec)
+                        val res = repository.recordStudyLog(
+                            subjectId = pending.subjectId,
+                            subjectName = pending.subjectName,
+                            topicTitle = pending.topicTitle,
+                            dateKey = pending.dateKey,
+                            studiedMinutes = mergedMin,
+                            distractionMinutes = pending.distractionMinutes,
+                            focusOutcome = FocusOutcome.fromWire(pending.outcomeName),
+                            reflectionNote = pending.reflectionNote,
+                            durationSeconds = remainingSec,
+                            source = ActivityEventSource.FOCUS_TIMER,
+                            status = FocusSessionStatus.fromWire(pending.statusName),
+                            sessionId = "${pending.sessionId}_merged",
+                            deviceId = pending.deviceId
+                        )
+                        if (res.isSuccess) {
+                            _offlinePendingSessions.value = timerPersistence?.removeOfflinePending(pending.sessionId).orEmpty()
+                            _actionBanner.value = "Merged ${remainingSec}s non-overlapping study."
+                        } else {
+                            _actionBanner.value = res.exceptionOrNull()?.localizedMessage ?: "Merge sync failed."
+                        }
+                    }
+                }
             }
         }
     }
@@ -1311,6 +1810,7 @@ class StudyViewModel(
     private fun startTimerLoop() {
         timerJob?.cancel()
         timerJob = viewModelScope.launch {
+            var heartbeatTicks = 0
             while (true) {
                 delay(1000L)
                 val active = persistedSession ?: break
@@ -1330,6 +1830,17 @@ class StudyViewModel(
                     timerPersistence?.save(marked)
                     val cName = latestProfile?.companionName ?: "NOVA"
                     platformBridge.postFocusTargetComplete(cName, active.subjectName, active.targetMinutes)
+                }
+                heartbeatTicks++
+                if (!active.offlinePendingSync && heartbeatTicks >= 25) {
+                    heartbeatTicks = 0
+                    repository.heartbeatFocusLease(
+                        sessionId = active.sessionId,
+                        status = active.status,
+                        accumulatedSeconds = elapsed,
+                        distractionMinutes = active.distractionMinutes,
+                        localDeviceId = deviceId
+                    )
                 }
             }
         }
@@ -1569,9 +2080,12 @@ class StudyViewModel(
                 refreshPlatformStatus(latestProfile, latestRules)
                 repository.upsertDeviceRegistration(
                     deviceId = deviceId,
-                    deviceName = timerPersistence?.getDeviceDisplayName() ?: "Android Tablet",
+                    deviceName = timerPersistence?.getDeviceDisplayName() ?: "Android Device",
                     monitoringEnabled = activityMonitorHookEnabled,
-                    shieldEnabled = appBlockHookEnabled
+                    shieldEnabled = appBlockHookEnabled,
+                    monitoringPaused = platformBridge.isMonitoringPaused(),
+                    permissionStatus = resolveDevicePermissionStatus(latestProfile),
+                    lastSeenAt = System.currentTimeMillis()
                 )
                 _actionBanner.value = "Preferences synced."
             }
@@ -1851,7 +2365,8 @@ class StudyViewModel(
     fun syncWakeAlarmOnResume(context: Context) {
         val store = wakeAlarmStore ?: return
         val current = store.reloadFromPrefs()
-        if (current.enabled) {
+        val isPrimaryOwner = current.primaryDeviceId.isBlank() || current.primaryDeviceId == deviceId
+        if (current.enabled && isPrimaryOwner) {
             WakeAlarmScheduler.syncAndPersist(context, store, current)
         }
     }

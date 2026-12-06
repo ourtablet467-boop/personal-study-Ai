@@ -11,9 +11,28 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.FocusSessionStatus
 import kotlinx.coroutines.flow.first
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.UUID
 
 private val Context.focusTimerDataStore by preferencesDataStore(name = "nova_focus_timer")
+
+data class OfflinePendingFocusRecord(
+    val sessionId: String,
+    val subjectId: String,
+    val subjectName: String,
+    val topicTitle: String,
+    val dateKey: String,
+    val studiedMinutes: Int,
+    val distractionMinutes: Int,
+    val durationSeconds: Long,
+    val outcomeName: String,
+    val statusName: String,
+    val reflectionNote: String,
+    val startedEpochMs: Long,
+    val endedEpochMs: Long,
+    val deviceId: String
+)
 
 data class PersistedFocusSession(
     val sessionId: String,
@@ -27,7 +46,9 @@ data class PersistedFocusSession(
     val runAnchorWallMs: Long,
     val distractionMinutes: Int,
     val startedEpochMs: Long,
-    val targetNotified: Boolean
+    val targetNotified: Boolean,
+    val offlinePendingSync: Boolean = false,
+    val offlineEndedEpochMs: Long = 0L
 ) {
     fun computeElapsedSeconds(
         nowElapsedMs: Long = SystemClock.elapsedRealtime(),
@@ -93,6 +114,9 @@ class FocusTimerPersistence(private val context: Context) {
         val DISTRACTION_MINUTES = intPreferencesKey("distraction_minutes")
         val STARTED_EPOCH_MS = longPreferencesKey("started_epoch_ms")
         val TARGET_NOTIFIED = booleanPreferencesKey("target_notified")
+        val OFFLINE_PENDING_SYNC = booleanPreferencesKey("offline_pending_sync")
+        val OFFLINE_ENDED_EPOCH_MS = longPreferencesKey("offline_ended_epoch_ms")
+        val OFFLINE_QUEUE_JSON = stringPreferencesKey("offline_queue_json")
     }
 
     suspend fun getOrCreateDeviceId(): String {
@@ -110,7 +134,7 @@ class FocusTimerPersistence(private val context: Context) {
         val manufacturer = Build.MANUFACTURER.orEmpty().trim()
         val model = Build.MODEL.orEmpty().trim()
         val combined = listOf(manufacturer, model).filter { it.isNotBlank() }.joinToString(" ")
-        return combined.ifBlank { "Android Tablet" }.take(80)
+        return combined.ifBlank { "Android Device" }.take(80)
     }
 
     suspend fun save(session: PersistedFocusSession) {
@@ -127,6 +151,8 @@ class FocusTimerPersistence(private val context: Context) {
             prefs[Keys.DISTRACTION_MINUTES] = session.distractionMinutes
             prefs[Keys.STARTED_EPOCH_MS] = session.startedEpochMs
             prefs[Keys.TARGET_NOTIFIED] = session.targetNotified
+            prefs[Keys.OFFLINE_PENDING_SYNC] = session.offlinePendingSync
+            prefs[Keys.OFFLINE_ENDED_EPOCH_MS] = session.offlineEndedEpochMs
         }
     }
 
@@ -151,7 +177,9 @@ class FocusTimerPersistence(private val context: Context) {
             runAnchorWallMs = prefs[Keys.RUN_ANCHOR_WALL_MS] ?: 0L,
             distractionMinutes = (prefs[Keys.DISTRACTION_MINUTES] ?: 0).coerceIn(0, 360),
             startedEpochMs = prefs[Keys.STARTED_EPOCH_MS] ?: System.currentTimeMillis(),
-            targetNotified = prefs[Keys.TARGET_NOTIFIED] ?: false
+            targetNotified = prefs[Keys.TARGET_NOTIFIED] ?: false,
+            offlinePendingSync = prefs[Keys.OFFLINE_PENDING_SYNC] ?: false,
+            offlineEndedEpochMs = prefs[Keys.OFFLINE_ENDED_EPOCH_MS] ?: 0L
         )
     }
 
@@ -169,6 +197,93 @@ class FocusTimerPersistence(private val context: Context) {
             prefs.remove(Keys.DISTRACTION_MINUTES)
             prefs.remove(Keys.STARTED_EPOCH_MS)
             prefs.remove(Keys.TARGET_NOTIFIED)
+            prefs.remove(Keys.OFFLINE_PENDING_SYNC)
+            prefs.remove(Keys.OFFLINE_ENDED_EPOCH_MS)
         }
+    }
+
+    suspend fun loadOfflinePendingQueue(): List<OfflinePendingFocusRecord> {
+        val prefs = context.focusTimerDataStore.data.first()
+        val raw = prefs[Keys.OFFLINE_QUEUE_JSON].orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return parseQueue(raw)
+    }
+
+    suspend fun enqueueOfflinePending(record: OfflinePendingFocusRecord): List<OfflinePendingFocusRecord> {
+        var updated: List<OfflinePendingFocusRecord> = emptyList()
+        context.focusTimerDataStore.edit { prefs ->
+            val current = parseQueue(prefs[Keys.OFFLINE_QUEUE_JSON].orEmpty())
+                .filterNot { it.sessionId == record.sessionId }
+            updated = (current + record).takeLast(30)
+            prefs[Keys.OFFLINE_QUEUE_JSON] = serializeQueue(updated)
+        }
+        return updated
+    }
+
+    suspend fun removeOfflinePending(sessionId: String): List<OfflinePendingFocusRecord> {
+        var updated: List<OfflinePendingFocusRecord> = emptyList()
+        context.focusTimerDataStore.edit { prefs ->
+            updated = parseQueue(prefs[Keys.OFFLINE_QUEUE_JSON].orEmpty())
+                .filterNot { it.sessionId == sessionId }
+            prefs[Keys.OFFLINE_QUEUE_JSON] = serializeQueue(updated)
+        }
+        return updated
+    }
+
+    private fun serializeQueue(items: List<OfflinePendingFocusRecord>): String {
+        val arr = JSONArray()
+        items.forEach { item ->
+            arr.put(
+                JSONObject().apply {
+                    put("sessionId", item.sessionId)
+                    put("subjectId", item.subjectId)
+                    put("subjectName", item.subjectName)
+                    put("topicTitle", item.topicTitle)
+                    put("dateKey", item.dateKey)
+                    put("studiedMinutes", item.studiedMinutes)
+                    put("distractionMinutes", item.distractionMinutes)
+                    put("durationSeconds", item.durationSeconds)
+                    put("outcomeName", item.outcomeName)
+                    put("statusName", item.statusName)
+                    put("reflectionNote", item.reflectionNote)
+                    put("startedEpochMs", item.startedEpochMs)
+                    put("endedEpochMs", item.endedEpochMs)
+                    put("deviceId", item.deviceId)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun parseQueue(raw: String): List<OfflinePendingFocusRecord> {
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val sessionId = obj.optString("sessionId")
+                    if (sessionId.isBlank()) continue
+                    add(
+                        OfflinePendingFocusRecord(
+                            sessionId = sessionId,
+                            subjectId = obj.optString("subjectId", "general_focus"),
+                            subjectName = obj.optString("subjectName", "Focused Study"),
+                            topicTitle = obj.optString("topicTitle", ""),
+                            dateKey = obj.optString("dateKey", ""),
+                            studiedMinutes = obj.optInt("studiedMinutes", 0),
+                            distractionMinutes = obj.optInt("distractionMinutes", 0),
+                            durationSeconds = obj.optLong("durationSeconds", 0L),
+                            outcomeName = obj.optString("outcomeName", "COMPLETED"),
+                            statusName = obj.optString("statusName", "COMPLETED"),
+                            reflectionNote = obj.optString("reflectionNote", ""),
+                            startedEpochMs = obj.optLong("startedEpochMs", 0L),
+                            endedEpochMs = obj.optLong("endedEpochMs", 0L),
+                            deviceId = obj.optString("deviceId", "")
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
     }
 }

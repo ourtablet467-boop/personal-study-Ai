@@ -13,8 +13,12 @@ import com.example.model.CompanionMessage
 import com.example.model.CompanionMood
 import com.example.model.DailySummaryRecord
 import com.example.model.DayOfWeekKey
+import com.example.model.DevicePermissionStatus
 import com.example.model.DevicePlatform
+import com.example.model.DeviceRegistration
+import com.example.model.FocusLeaseOutcome
 import com.example.model.FocusOutcome
+import com.example.model.FocusSessionLease
 import com.example.model.FocusSessionStatus
 import com.example.model.MessageSender
 import com.example.model.MessageType
@@ -54,6 +58,22 @@ class StudyRepository(
     companion object {
         const val DEFAULT_COMPANION_NAME = "NOVA"
         const val LEGACY_COMPANION_NAME = "Sprout"
+        const val FOCUS_LEASE_DOC_ID = "active"
+        const val FOCUS_LEASE_TTL_MS = 90_000L
+        const val DEVICE_SCHEMA_VERSION = 2L
+        const val ANDROID_APP_VERSION = "1.0.0"
+    }
+
+    private fun isOfflineNetworkError(error: Throwable): Boolean {
+        val fsErr = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        return when (fsErr?.code) {
+            FirebaseFirestoreException.Code.UNAVAILABLE,
+            FirebaseFirestoreException.Code.DEADLINE_EXCEEDED,
+            FirebaseFirestoreException.Code.ABORTED -> true
+            else -> error is java.io.IOException
+        }
     }
 
     private fun requireUserId(): String {
@@ -216,6 +236,52 @@ class StudyRepository(
                 }
                 .catch { error ->
                     unwrapAndLogError<List<AppClassificationRule>>(userId, path, OperationType.LIST, error)
+                }
+        )
+    }
+
+    fun observeDevices(userId: String): Flow<List<DeviceRegistration>> = flow {
+        require(userId.isNotBlank()) { "User ID must not be blank" }
+        val path = "users/$userId/devices"
+        emitAll(
+            db.collection("users").document(userId).collection("devices")
+                .limit(50)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        DeviceRegistration::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedWith(
+                        compareBy<DeviceRegistration> { it.isRevoked() }
+                            .thenByDescending { it.lastSeenAt }
+                            .thenBy { it.deviceName }
+                    )
+                }
+                .catch { error ->
+                    unwrapAndLogError<List<DeviceRegistration>>(userId, path, OperationType.LIST, error)
+                }
+        )
+    }
+
+    fun observeActiveFocusLease(userId: String): Flow<FocusSessionLease?> = flow {
+        require(userId.isNotBlank()) { "User ID must not be blank" }
+        val path = "users/$userId/focusLeases/$FOCUS_LEASE_DOC_ID"
+        emitAll(
+            db.collection("users").document(userId)
+                .collection("focusLeases").document(FOCUS_LEASE_DOC_ID)
+                .snapshots()
+                .map { snapshot ->
+                    if (snapshot.exists()) {
+                        snapshot.toObject(
+                            FocusSessionLease::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    } else {
+                        null
+                    }
+                }
+                .catch { error ->
+                    unwrapAndLogError<FocusSessionLease?>(userId, path, OperationType.GET, error)
                 }
         )
     }
@@ -551,7 +617,11 @@ class StudyRepository(
         deviceId: String,
         deviceName: String,
         monitoringEnabled: Boolean,
-        shieldEnabled: Boolean
+        shieldEnabled: Boolean,
+        monitoringPaused: Boolean = false,
+        permissionStatus: DevicePermissionStatus = DevicePermissionStatus.GRANTED,
+        appVersion: String = ANDROID_APP_VERSION,
+        lastSeenAt: Long = System.currentTimeMillis()
     ): Result<Unit> {
         val uid = auth.currentUser?.uid
         val safeId = deviceId.trim().take(120)
@@ -562,11 +632,24 @@ class StudyRepository(
             val docRef = db.collection("users").document(activeUid).collection("devices").document(safeId)
             val snap = docRef.get().await()
             if (snap.exists()) {
+                val revokedAt = snap.getLong("revokedAt") ?: 0L
+                if (revokedAt > 0L) {
+                    return Result.failure(IllegalStateException("This device was revoked and cannot sync."))
+                }
+                val existingCustomName = snap.getString("deviceName").orEmpty().trim()
+                val resolvedName = existingCustomName.ifBlank {
+                    deviceName.trim().ifBlank { "Android Device" }
+                }.take(80)
                 docRef.update(
                     mapOf(
-                        "deviceName" to deviceName.trim().ifBlank { "Android Tablet" }.take(80),
+                        "deviceName" to resolvedName,
                         "monitoringEnabled" to monitoringEnabled,
                         "shieldEnabled" to shieldEnabled,
+                        "monitoringPaused" to monitoringPaused,
+                        "permissionStatus" to permissionStatus.name,
+                        "appVersion" to appVersion.trim().ifBlank { ANDROID_APP_VERSION }.take(32),
+                        "deviceSchemaVersion" to DEVICE_SCHEMA_VERSION,
+                        "lastSeenAt" to lastSeenAt.coerceAtLeast(0L),
                         "lastSyncAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -577,9 +660,15 @@ class StudyRepository(
                         "userId" to activeUid,
                         "deviceId" to safeId,
                         "platform" to DevicePlatform.ANDROID.name,
-                        "deviceName" to deviceName.trim().ifBlank { "Android Tablet" }.take(80),
+                        "deviceName" to deviceName.trim().ifBlank { "Android Device" }.take(80),
                         "monitoringEnabled" to monitoringEnabled,
                         "shieldEnabled" to shieldEnabled,
+                        "monitoringPaused" to monitoringPaused,
+                        "permissionStatus" to permissionStatus.name,
+                        "appVersion" to appVersion.trim().ifBlank { ANDROID_APP_VERSION }.take(32),
+                        "deviceSchemaVersion" to DEVICE_SCHEMA_VERSION,
+                        "lastSeenAt" to lastSeenAt.coerceAtLeast(0L),
+                        "revokedAt" to 0L,
                         "lastSyncAt" to FieldValue.serverTimestamp(),
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -591,6 +680,330 @@ class StudyRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun renameDevice(deviceId: String, newName: String): Result<Unit> {
+        val uid = auth.currentUser?.uid
+        val safeId = deviceId.trim().take(120)
+        val cleanName = newName.trim().take(80)
+        val path = "users/${uid ?: "unauthenticated"}/devices/$safeId"
+        return try {
+            val activeUid = requireUserId()
+            require(safeId.isNotBlank()) { "Device ID required" }
+            require(cleanName.isNotEmpty()) { "Device name cannot be blank" }
+            db.collection("users").document(activeUid)
+                .collection("devices").document(safeId)
+                .update(
+                    mapOf(
+                        "deviceName" to cleanName,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun revokeDevice(deviceId: String): Result<Unit> {
+        val uid = auth.currentUser?.uid
+        val safeId = deviceId.trim().take(120)
+        val path = "users/${uid ?: "unauthenticated"}/devices/$safeId"
+        return try {
+            val activeUid = requireUserId()
+            require(safeId.isNotBlank()) { "Device ID required" }
+            val nowMs = System.currentTimeMillis()
+            db.collection("users").document(activeUid)
+                .collection("devices").document(safeId)
+                .update(
+                    mapOf(
+                        "revokedAt" to nowMs,
+                        "monitoringEnabled" to false,
+                        "shieldEnabled" to false,
+                        "monitoringPaused" to true,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun removeDevice(deviceId: String): Result<Unit> {
+        val uid = auth.currentUser?.uid
+        val safeId = deviceId.trim().take(120)
+        val path = "users/${uid ?: "unauthenticated"}/devices/$safeId"
+        return try {
+            val activeUid = requireUserId()
+            require(safeId.isNotBlank()) { "Device ID required" }
+            db.collection("users").document(activeUid)
+                .collection("devices").document(safeId)
+                .delete()
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun acquireFocusLease(
+        sessionId: String,
+        subjectId: String,
+        subjectName: String,
+        topicTitle: String,
+        targetMinutes: Int,
+        localDeviceId: String,
+        localDeviceName: String,
+        startedEpochMs: Long = System.currentTimeMillis()
+    ): FocusLeaseOutcome {
+        val uid = auth.currentUser?.uid ?: return FocusLeaseOutcome.OfflineLocalOnly("Not signed in.")
+        val safeDeviceId = localDeviceId.trim().ifBlank { "android_device" }.take(120)
+        val safeSessionId = sessionId.trim().take(120)
+        val leaseRef = db.collection("users").document(uid)
+            .collection("focusLeases").document(FOCUS_LEASE_DOC_ID)
+        val path = leaseRef.path
+
+        return try {
+            db.runTransaction { tx ->
+                val snap = tx.get(leaseRef)
+                val nowMs = System.currentTimeMillis()
+                val existing = if (snap.exists()) {
+                    snap.toObject(FocusSessionLease::class.java)
+                } else {
+                    null
+                }
+                if (existing != null && existing.isHeldByOtherDevice(safeDeviceId, nowMs)) {
+                    return@runTransaction FocusLeaseOutcome.Conflict(existing)
+                }
+                val nextVersion = if (existing != null && snap.exists()) {
+                    (existing.transferVersion.coerceAtLeast(1L)) + 1L
+                } else {
+                    1L
+                }
+                val expiresAt = nowMs + FOCUS_LEASE_TTL_MS
+                val cleanSubName = subjectName.trim().ifBlank { "Focused Study" }.take(80)
+                val cleanTopic = topicTitle.trim().take(120)
+                val cleanDevName = localDeviceName.trim().ifBlank { "Android Device" }.take(80)
+                val cleanSubId = subjectId.trim().ifBlank { "general_focus" }.take(120)
+                val clampedTarget = targetMinutes.toLong().coerceIn(1L, 360L)
+
+                val payload = mutableMapOf<String, Any>(
+                    "userId" to uid,
+                    "sessionId" to safeSessionId,
+                    "subjectId" to cleanSubId,
+                    "subjectName" to cleanSubName,
+                    "topicTitle" to cleanTopic,
+                    "targetMinutes" to clampedTarget,
+                    "status" to FocusSessionStatus.ACTIVE.name,
+                    "source" to ActivityEventSource.FOCUS_TIMER.name,
+                    "accumulatedSeconds" to 0L,
+                    "distractionMinutes" to 0L,
+                    "startedEpochMs" to startedEpochMs.coerceAtLeast(0L),
+                    "ownerDeviceId" to safeDeviceId,
+                    "ownerPlatform" to DevicePlatform.ANDROID.name,
+                    "ownerDeviceName" to cleanDevName,
+                    "lastHeartbeatAt" to nowMs,
+                    "leaseExpiresAt" to expiresAt,
+                    "transferVersion" to nextVersion,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (!snap.exists()) {
+                    payload["createdAt"] = FieldValue.serverTimestamp()
+                }
+                tx.set(leaseRef, payload)
+
+                FocusLeaseOutcome.Acquired(
+                    FocusSessionLease(
+                        id = FOCUS_LEASE_DOC_ID,
+                        userId = uid,
+                        sessionId = safeSessionId,
+                        subjectId = cleanSubId,
+                        subjectName = cleanSubName,
+                        topicTitle = cleanTopic,
+                        targetMinutes = clampedTarget,
+                        status = FocusSessionStatus.ACTIVE.name,
+                        source = ActivityEventSource.FOCUS_TIMER.name,
+                        accumulatedSeconds = 0L,
+                        distractionMinutes = 0L,
+                        startedEpochMs = startedEpochMs.coerceAtLeast(0L),
+                        ownerDeviceId = safeDeviceId,
+                        ownerPlatform = DevicePlatform.ANDROID.name,
+                        ownerDeviceName = cleanDevName,
+                        lastHeartbeatAt = nowMs,
+                        leaseExpiresAt = expiresAt,
+                        transferVersion = nextVersion
+                    )
+                )
+            }.await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isOfflineNetworkError(e)) {
+                FocusLeaseOutcome.OfflineLocalOnly(e.localizedMessage ?: "Network unavailable")
+            } else {
+                handleFirestoreError(e, OperationType.WRITE, path)
+                FocusLeaseOutcome.Error(e.localizedMessage ?: "Failed to acquire focus lease.")
+            }
+        }
+    }
+
+    suspend fun transferFocusLeaseToDevice(
+        expectedSessionId: String,
+        expectedVersion: Long,
+        localDeviceId: String,
+        localDeviceName: String
+    ): FocusLeaseOutcome {
+        val uid = auth.currentUser?.uid ?: return FocusLeaseOutcome.Error("Sign in required to transfer focus session.")
+        val safeDeviceId = localDeviceId.trim().ifBlank { "android_device" }.take(120)
+        val cleanDevName = localDeviceName.trim().ifBlank { "Android Device" }.take(80)
+        val leaseRef = db.collection("users").document(uid)
+            .collection("focusLeases").document(FOCUS_LEASE_DOC_ID)
+        val path = leaseRef.path
+
+        return try {
+            db.runTransaction { tx ->
+                val snap = tx.get(leaseRef)
+                if (!snap.exists()) {
+                    return@runTransaction FocusLeaseOutcome.Error("No active focus session found to transfer.")
+                }
+                val existing = snap.toObject(FocusSessionLease::class.java)
+                    ?: return@runTransaction FocusLeaseOutcome.Error("Invalid active focus lease.")
+                if (existing.sessionId != expectedSessionId || existing.isTerminal()) {
+                    return@runTransaction FocusLeaseOutcome.Error("The focus session already ended.")
+                }
+                if (existing.transferVersion != expectedVersion) {
+                    return@runTransaction FocusLeaseOutcome.Conflict(existing)
+                }
+
+                val nowMs = System.currentTimeMillis()
+                val liveAccumulated = existing.computeLiveElapsedSeconds(nowMs)
+                val nextVersion = existing.transferVersion + 1L
+                val expiresAt = nowMs + FOCUS_LEASE_TTL_MS
+
+                tx.update(
+                    leaseRef,
+                    mapOf(
+                        "ownerDeviceId" to safeDeviceId,
+                        "ownerPlatform" to DevicePlatform.ANDROID.name,
+                        "ownerDeviceName" to cleanDevName,
+                        "accumulatedSeconds" to liveAccumulated,
+                        "lastHeartbeatAt" to nowMs,
+                        "leaseExpiresAt" to expiresAt,
+                        "transferVersion" to nextVersion,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+
+                FocusLeaseOutcome.Acquired(
+                    existing.copy(
+                        ownerDeviceId = safeDeviceId,
+                        ownerPlatform = DevicePlatform.ANDROID.name,
+                        ownerDeviceName = cleanDevName,
+                        accumulatedSeconds = liveAccumulated,
+                        lastHeartbeatAt = nowMs,
+                        leaseExpiresAt = expiresAt,
+                        transferVersion = nextVersion
+                    )
+                )
+            }.await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isOfflineNetworkError(e)) {
+                FocusLeaseOutcome.OfflineLocalOnly(e.localizedMessage ?: "Offline — transfer requires network")
+            } else {
+                handleFirestoreError(e, OperationType.UPDATE, path)
+                FocusLeaseOutcome.Error(e.localizedMessage ?: "Failed to transfer focus session.")
+            }
+        }
+    }
+
+    suspend fun heartbeatFocusLease(
+        sessionId: String,
+        status: FocusSessionStatus,
+        accumulatedSeconds: Long,
+        distractionMinutes: Int,
+        localDeviceId: String
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.success(Unit)
+        val leaseRef = db.collection("users").document(uid)
+            .collection("focusLeases").document(FOCUS_LEASE_DOC_ID)
+        return try {
+            db.runTransaction { tx ->
+                val snap = tx.get(leaseRef)
+                if (!snap.exists()) return@runTransaction
+                val existing = snap.toObject(FocusSessionLease::class.java) ?: return@runTransaction
+                if (existing.sessionId != sessionId || existing.ownerDeviceId != localDeviceId || existing.isTerminal()) {
+                    return@runTransaction
+                }
+                val nowMs = System.currentTimeMillis()
+                tx.update(
+                    leaseRef,
+                    mapOf(
+                        "status" to status.name,
+                        "accumulatedSeconds" to accumulatedSeconds.coerceIn(0L, 43200L),
+                        "distractionMinutes" to distractionMinutes.toLong().coerceIn(0L, 360L),
+                        "lastHeartbeatAt" to nowMs,
+                        "leaseExpiresAt" to (nowMs + FOCUS_LEASE_TTL_MS),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun releaseFocusLease(
+        sessionId: String,
+        finalStatus: FocusSessionStatus,
+        accumulatedSeconds: Long,
+        distractionMinutes: Int,
+        localDeviceId: String
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.success(Unit)
+        val leaseRef = db.collection("users").document(uid)
+            .collection("focusLeases").document(FOCUS_LEASE_DOC_ID)
+        return try {
+            db.runTransaction { tx ->
+                val snap = tx.get(leaseRef)
+                if (!snap.exists()) return@runTransaction
+                val existing = snap.toObject(FocusSessionLease::class.java) ?: return@runTransaction
+                if (existing.sessionId != sessionId || existing.ownerDeviceId != localDeviceId) {
+                    return@runTransaction
+                }
+                val nowMs = System.currentTimeMillis()
+                tx.update(
+                    leaseRef,
+                    mapOf(
+                        "status" to finalStatus.name,
+                        "accumulatedSeconds" to accumulatedSeconds.coerceIn(0L, 43200L),
+                        "distractionMinutes" to distractionMinutes.toLong().coerceIn(0L, 360L),
+                        "lastHeartbeatAt" to nowMs,
+                        "leaseExpiresAt" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             Result.failure(e)
         }
     }

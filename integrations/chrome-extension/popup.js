@@ -1,16 +1,18 @@
-function todayKey() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
+import { todayDateKey } from "./core_logic.js";
 
 async function render() {
   const cfg = await chrome.storage.local.get([
     "monitoringPaused",
     "focusShieldActive",
+    "remoteLeaseActive",
     "dailyBuckets",
-    "userId"
+    "userId",
+    "userEmail",
+    "lastSyncAtMs",
+    "lastNativeBridgeStatus"
   ]);
-  const bucket = (cfg.dailyBuckets && cfg.dailyBuckets[todayKey()]) || {};
+
+  const bucket = (cfg.dailyBuckets && cfg.dailyBuckets[todayDateKey()]) || {};
   let studySec = 0;
   let distractSec = 0;
   for (const item of Object.values(bucket)) {
@@ -20,13 +22,42 @@ async function render() {
       distractSec += item.durationSeconds || 0;
     }
   }
+
   document.getElementById("studyMin").textContent = `${Math.floor(studySec / 60)}m`;
   document.getElementById("distractMin").textContent = `${Math.floor(distractSec / 60)}m`;
-  document.getElementById("togglePause").textContent = cfg.monitoringPaused ? "Resume Tracking" : "Pause Tracking";
-  document.getElementById("toggleShield").textContent = cfg.focusShieldActive ? "Disarm Focus Shield" : "Arm Focus Shield";
-  document.getElementById("statusLine").textContent = cfg.userId
-    ? `Shield: ${cfg.focusShieldActive ? "ARMED" : "Standby"} • ${cfg.monitoringPaused ? "Paused" : "Active"}`
-    : "Not connected yet — open Settings to link Firebase UID & ID token.";
+
+  const shieldBadge = document.getElementById("shieldBadge");
+  const shieldActive = Boolean(cfg.focusShieldActive || cfg.remoteLeaseActive);
+  shieldBadge.textContent = cfg.monitoringPaused
+    ? "Paused"
+    : cfg.remoteLeaseActive
+    ? "Cloud Lease"
+    : cfg.focusShieldActive
+    ? "Shield Armed"
+    : "Standby";
+  shieldBadge.className = `badge ${
+    cfg.monitoringPaused ? "badge-amber" : shieldActive ? "badge-emerald" : "badge-indigo"
+  }`;
+
+  document.getElementById("togglePause").textContent = cfg.monitoringPaused
+    ? "Resume Domain Tracking"
+    : "Pause Domain Tracking";
+  document.getElementById("toggleShield").textContent = cfg.focusShieldActive
+    ? "Disarm Local Shield"
+    : "Arm Local Focus Shield";
+
+  document.getElementById("accountLine").textContent = cfg.userId
+    ? `Signed in: ${cfg.userEmail || cfg.userId}`
+    : "Not signed in — open Settings to sign in with Google";
+
+  const bridge = cfg.lastNativeBridgeStatus;
+  document.getElementById("bridgeStatus").textContent = bridge?.connected
+    ? `Windows Bridge: Connected (${bridge.acked || 0} relayed)`
+    : "Windows Bridge: Standby / optional desktop host not paired";
+
+  document.getElementById("syncStatus").textContent = cfg.lastSyncAtMs
+    ? `Last sync: ${new Date(cfg.lastSyncAtMs).toLocaleTimeString()}`
+    : "Last sync: awaiting first sync";
 }
 
 document.getElementById("toggleShield").addEventListener("click", async () => {
@@ -42,10 +73,12 @@ document.getElementById("togglePause").addEventListener("click", async () => {
 });
 
 document.getElementById("syncNow").addEventListener("click", () => {
+  document.getElementById("syncStatus").textContent = "Syncing with Firestore & Windows Bridge...";
   chrome.runtime.sendMessage({ type: "SYNC_NOW" }, (res) => {
-    document.getElementById("statusLine").textContent = res
-      ? `Sync: ${res.synced} domains (${res.reason})`
-      : "Sync finished";
+    document.getElementById("syncStatus").textContent = res
+      ? `Synced ${res.synced} domains, ${res.windowsUploaded || 0} Win events (${res.reason})`
+      : "Sync completed";
+    render();
   });
 });
 

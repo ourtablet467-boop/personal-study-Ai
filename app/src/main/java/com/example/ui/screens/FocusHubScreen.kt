@@ -50,8 +50,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.AppLanguage
+import com.example.model.DevicePlatform
 import com.example.model.FocusOutcome
+import com.example.model.FocusSessionLease
 import com.example.shield.FocusShieldStatusMode
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material3.Button
 import com.example.ui.components.DuoCard
 import com.example.ui.components.DuoProgressBar
 import com.example.ui.components.DuoStatPill
@@ -75,7 +79,10 @@ fun FocusHubScreen(
     onNovaTapped: () -> Unit,
     onStartFocus: (subjectId: String, subjectName: String, topicTitle: String, durationMinutes: Int) -> Unit,
     onLogManualSession: (String, String, String, Int, Int, FocusOutcome, String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    activeFocusLease: FocusSessionLease? = null,
+    localDeviceId: String = "android_device",
+    onTransferLeaseHere: (FocusSessionLease) -> Unit = {}
 ) {
     var showFullProgress by rememberSaveable { mutableStateOf(false) }
 
@@ -202,6 +209,45 @@ fun FocusHubScreen(
                             progress = (data.todayStudiedMinutes.toFloat() / data.todayTargetMinutes.toFloat()).coerceIn(0f, 1f),
                             height = 14.dp
                         )
+                    }
+                }
+            }
+
+            val remoteLease = activeFocusLease?.takeIf {
+                it.isHeldByOtherDevice(localDeviceId)
+            }
+            if (remoteLease != null) {
+                DuoCard(
+                    containerColor = nova.purpleSoft,
+                    borderColor = nova.purpleAccent,
+                    contentPadding = 14.dp
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Active on ${remoteLease.ownerDeviceName.ifBlank { DevicePlatform.fromWire(remoteLease.ownerPlatform).displayName }}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = nova.onPurpleSoft,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "${remoteLease.subjectName} • ${remoteLease.computeLiveElapsedSeconds() / 60L}m elapsed",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = nova.onPurpleSoft
+                            )
+                        }
+                        Button(
+                            onClick = { onTransferLeaseHere(remoteLease) },
+                            modifier = Modifier.testTag("focus_hub_transfer_here_button")
+                        ) {
+                            Icon(Icons.Rounded.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Transfer Here")
+                        }
                     }
                 }
             }

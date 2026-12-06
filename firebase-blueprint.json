@@ -121,15 +121,21 @@
     },
     "DeviceRegistration": {
       "title": "DeviceRegistration",
-      "description": "Registered Android, Windows, or Browser device.",
+      "description": "Registered Android, NOVA Desk, Windows, or Browser device.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
         "deviceId": { "type": "string" },
-        "platform": { "type": "string", "enum": ["ANDROID", "WINDOWS", "BROWSER"] },
+        "platform": { "type": "string", "enum": ["ANDROID", "WINDOWS", "BROWSER", "WEB_DESK"] },
         "deviceName": { "type": "string" },
         "monitoringEnabled": { "type": "boolean" },
         "shieldEnabled": { "type": "boolean" },
+        "monitoringPaused": { "type": "boolean" },
+        "permissionStatus": { "type": "string", "enum": ["GRANTED", "UNAVAILABLE", "DENIED"] },
+        "appVersion": { "type": "string" },
+        "deviceSchemaVersion": { "type": "integer" },
+        "lastSeenAt": { "type": "integer" },
+        "revokedAt": { "type": "integer" },
         "lastSyncAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -143,7 +149,7 @@
       "properties": {
         "userId": { "type": "string" },
         "deviceId": { "type": "string" },
-        "platform": { "type": "string", "enum": ["ANDROID", "WINDOWS", "BROWSER"] },
+        "platform": { "type": "string", "enum": ["ANDROID", "WINDOWS", "BROWSER", "WEB_DESK"] },
         "applicationIdentifier": { "type": "string" },
         "domain": { "type": "string" },
         "activityCategory": { "type": "string", "enum": ["STUDY", "PRODUCTIVE", "NEUTRAL", "DISTRACTION", "BLOCKED"] },
@@ -151,7 +157,7 @@
         "startedAt": { "type": "integer" },
         "endedAt": { "type": "integer" },
         "durationSeconds": { "type": "integer" },
-        "eventSource": { "type": "string", "enum": ["FOCUS_TIMER", "MANUAL", "ANDROID_USAGE", "WINDOWS_AGENT", "BROWSER_EXTENSION"] },
+        "eventSource": { "type": "string", "enum": ["FOCUS_TIMER", "MANUAL", "ANDROID_USAGE", "WINDOWS_AGENT", "BROWSER_EXTENSION", "NOVA_DESK"] },
         "sessionId": { "type": "string" },
         "syncTimestamp": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -167,7 +173,7 @@
         "userId": { "type": "string" },
         "packageOrDomain": { "type": "string" },
         "displayLabel": { "type": "string" },
-        "platform": { "type": "string", "enum": ["ANDROID", "WINDOWS", "BROWSER"] },
+        "platform": { "type": "string", "enum": ["ANDROID", "WINDOWS", "BROWSER", "WEB_DESK"] },
         "category": { "type": "string", "enum": ["STUDY", "PRODUCTIVE", "NEUTRAL", "DISTRACTION", "BLOCKED"] },
         "shieldBlocked": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -187,7 +193,7 @@
         "topicTitle": { "type": "string" },
         "targetMinutes": { "type": "integer" },
         "status": { "type": "string", "enum": ["ACTIVE", "PAUSED", "COMPLETED", "INTERRUPTED", "CANCELLED"] },
-        "source": { "type": "string", "enum": ["FOCUS_TIMER", "MANUAL", "ANDROID_USAGE", "WINDOWS_AGENT", "BROWSER_EXTENSION"] },
+        "source": { "type": "string", "enum": ["FOCUS_TIMER", "MANUAL", "ANDROID_USAGE", "WINDOWS_AGENT", "BROWSER_EXTENSION", "NOVA_DESK"] },
         "accumulatedSeconds": { "type": "integer" },
         "distractionMinutes": { "type": "integer" },
         "startedEpochMs": { "type": "integer" },
@@ -196,6 +202,38 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "sessionId", "subjectId", "subjectName", "topicTitle", "targetMinutes", "status", "source", "accumulatedSeconds", "distractionMinutes", "startedEpochMs", "deviceId", "createdAt", "updatedAt"]
+    },
+    "FocusSessionLease": {
+      "title": "FocusSessionLease",
+      "description": "Single authoritative cross-device focus session ownership lease with heartbeat, expiry, and explicit device transfer.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "sessionId": { "type": "string" },
+        "subjectId": { "type": "string" },
+        "subjectName": { "type": "string" },
+        "topicTitle": { "type": "string" },
+        "targetMinutes": { "type": "integer" },
+        "status": { "type": "string", "enum": ["ACTIVE", "PAUSED", "COMPLETED", "INTERRUPTED", "CANCELLED"] },
+        "source": { "type": "string", "enum": ["FOCUS_TIMER", "NOVA_DESK"] },
+        "accumulatedSeconds": { "type": "integer" },
+        "distractionMinutes": { "type": "integer" },
+        "startedEpochMs": { "type": "integer" },
+        "ownerDeviceId": { "type": "string" },
+        "ownerPlatform": { "type": "string", "enum": ["ANDROID", "WINDOWS", "BROWSER", "WEB_DESK"] },
+        "ownerDeviceName": { "type": "string" },
+        "lastHeartbeatAt": { "type": "integer" },
+        "leaseExpiresAt": { "type": "integer" },
+        "transferVersion": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "sessionId", "subjectId", "subjectName", "topicTitle", "targetMinutes",
+        "status", "source", "accumulatedSeconds", "distractionMinutes", "startedEpochMs",
+        "ownerDeviceId", "ownerPlatform", "ownerDeviceName", "lastHeartbeatAt", "leaseExpiresAt",
+        "transferVersion", "createdAt", "updatedAt"
+      ]
     },
     "DailySummaryRecord": {
       "title": "DailySummaryRecord",
@@ -373,6 +411,10 @@
     "/users/{userId}/activeSessions/{sessionId}": {
       "schema": { "$ref": "#/entities/ActiveFocusSessionRecord" },
       "description": "Active and recent cross-device focus session state."
+    },
+    "/users/{userId}/focusLeases/{leaseId}": {
+      "schema": { "$ref": "#/entities/FocusSessionLease" },
+      "description": "Single authoritative cross-device focus session ownership lease."
     },
     "/users/{userId}/dailySummaries/{dateKey}": {
       "schema": { "$ref": "#/entities/DailySummaryRecord" },

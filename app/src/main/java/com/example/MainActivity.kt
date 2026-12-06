@@ -32,6 +32,8 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -39,11 +41,13 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -88,6 +92,7 @@ import com.example.data.StudyRepository
 import com.example.integrations.AndroidPlatformIntegrationManager
 import com.example.model.AccountabilityMode
 import com.example.model.AppLanguage
+import com.example.model.DevicePlatform
 import com.example.model.UiState
 import com.example.shield.FocusShieldStatusMode
 import com.example.ui.components.FocusSessionDialog
@@ -106,6 +111,7 @@ import com.example.ui.screens.OnboardingFlowScreen
 import com.example.ui.screens.PlannerHubScreen
 import com.example.ui.screens.ProfileHubScreen
 import com.example.ui.theme.SproutTheme
+import com.example.viewmodel.OfflineConflictResolution
 import com.example.viewmodel.StudyViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -264,6 +270,12 @@ private fun AuthenticatedNovaShell(
     val pseudoRivals by viewModel.pseudoRivalsState.collectAsStateWithLifecycle()
     val wakeAlarmConfig by viewModel.wakeAlarmState.collectAsStateWithLifecycle()
     val wakeAlarmAiGenerating by viewModel.wakeAlarmAiGenerating.collectAsStateWithLifecycle()
+    val devices by viewModel.devicesState.collectAsStateWithLifecycle()
+    val activeFocusLease by viewModel.activeFocusLeaseState.collectAsStateWithLifecycle()
+    val focusConflictPrompt by viewModel.focusConflictPrompt.collectAsStateWithLifecycle()
+    val offlinePendingSessions by viewModel.offlinePendingSessions.collectAsStateWithLifecycle()
+    val offlineConflictPrompt by viewModel.offlineConflictPrompt.collectAsStateWithLifecycle()
+    val localDeviceId by viewModel.localDeviceId.collectAsStateWithLifecycle()
 
     LaunchedEffect(justSignedIn) {
         if (justSignedIn) {
@@ -519,6 +531,11 @@ private fun AuthenticatedNovaShell(
                                                     viewModel.logManualStudySession(
                                                         id, name, topic, studied, distracted, outcome, note
                                                     )
+                                                },
+                                                activeFocusLease = activeFocusLease,
+                                                localDeviceId = localDeviceId,
+                                                onTransferLeaseHere = { lease ->
+                                                    viewModel.transferFocusSessionHere(lease)
                                                 }
                                             )
 
@@ -636,6 +653,25 @@ private fun AuthenticatedNovaShell(
                                                     },
                                                     onRemoveCachedAiWakeMessage = { txt ->
                                                         viewModel.removeCachedAiWakeMessage(txt)
+                                                    },
+                                                    devices = devices,
+                                                    localDeviceId = localDeviceId,
+                                                    activeFocusLease = activeFocusLease,
+                                                    offlinePendingSessions = offlinePendingSessions,
+                                                    onTransferLeaseHere = { lease ->
+                                                        viewModel.transferFocusSessionHere(lease)
+                                                    },
+                                                    onReconcileOfflineNow = {
+                                                        viewModel.reconcileOfflinePendingSessionsNow()
+                                                    },
+                                                    onRenameDevice = { devId, name ->
+                                                        viewModel.renameDevice(devId, name)
+                                                    },
+                                                    onRevokeDevice = { devId ->
+                                                        viewModel.revokeDevice(devId)
+                                                    },
+                                                    onRemoveDevice = { devId ->
+                                                        viewModel.removeDevice(devId)
                                                     }
                                                 )
                                             }
@@ -660,6 +696,90 @@ private fun AuthenticatedNovaShell(
                                             },
                                             onCancelSession = { viewModel.cancelFocusSession() }
                                         )
+
+                                        val conflict = focusConflictPrompt
+                                        if (conflict != null) {
+                                            val holderPlatform = DevicePlatform.fromWire(conflict.existingLease.ownerPlatform).displayName
+                                            val holderName = conflict.existingLease.ownerDeviceName.ifBlank { holderPlatform }
+                                            val liveMin = conflict.existingLease.computeLiveElapsedSeconds() / 60L
+                                            AlertDialog(
+                                                onDismissRequest = { viewModel.dismissFocusConflict() },
+                                                title = { Text("Active Session on $holderName") },
+                                                text = {
+                                                    Text(
+                                                        "'${conflict.existingLease.subjectName}' (${liveMin}m elapsed) is currently running on $holderName ($holderPlatform). Only one active Focus Session can run across your devices at once."
+                                                    )
+                                                },
+                                                confirmButton = {
+                                                    Button(
+                                                        onClick = { viewModel.transferFocusSessionHere(conflict.existingLease) },
+                                                        modifier = Modifier.testTag("conflict_transfer_here_button")
+                                                    ) {
+                                                        Text("Transfer Session Here")
+                                                    }
+                                                },
+                                                dismissButton = {
+                                                    TextButton(
+                                                        onClick = { viewModel.dismissFocusConflict() },
+                                                        modifier = Modifier.testTag("conflict_cancel_button")
+                                                    ) {
+                                                        Text("Keep on $holderName")
+                                                    }
+                                                }
+                                            )
+                                        }
+
+                                        val offlineConflict = offlineConflictPrompt
+                                        if (offlineConflict != null) {
+                                            AlertDialog(
+                                                onDismissRequest = { /* Force explicit choice */ },
+                                                title = { Text("Offline Session Overlap") },
+                                                text = {
+                                                    Text(
+                                                        "Your offline '${offlineConflict.pendingRecord.subjectName}' (${offlineConflict.pendingRecord.studiedMinutes}m) overlaps with ${offlineConflict.overlappingLogs.size} synced session(s) on ${offlineConflict.pendingRecord.dateKey}."
+                                                    )
+                                                },
+                                                confirmButton = {
+                                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                        Button(
+                                                            onClick = {
+                                                                viewModel.resolveOfflineConflict(
+                                                                    offlineConflict.pendingRecord,
+                                                                    OfflineConflictResolution.MERGE_NON_OVERLAPPING
+                                                                )
+                                                            },
+                                                            modifier = Modifier.testTag("offline_merge_button")
+                                                        ) {
+                                                            Text("Merge Non-Overlapping")
+                                                        }
+                                                        OutlinedButton(
+                                                            onClick = {
+                                                                viewModel.resolveOfflineConflict(
+                                                                    offlineConflict.pendingRecord,
+                                                                    OfflineConflictResolution.KEEP_BOTH
+                                                                )
+                                                            },
+                                                            modifier = Modifier.testTag("offline_keep_both_button")
+                                                        ) {
+                                                            Text("Keep Both")
+                                                        }
+                                                    }
+                                                },
+                                                dismissButton = {
+                                                    TextButton(
+                                                        onClick = {
+                                                            viewModel.resolveOfflineConflict(
+                                                                offlineConflict.pendingRecord,
+                                                                OfflineConflictResolution.DISCARD_LOCAL
+                                                            )
+                                                        },
+                                                        modifier = Modifier.testTag("offline_discard_button")
+                                                    ) {
+                                                        Text("Discard Local")
+                                                    }
+                                                }
+                                            )
+                                        }
                                     }
                                 }
                             }

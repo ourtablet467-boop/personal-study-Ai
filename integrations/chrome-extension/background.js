@@ -1,91 +1,134 @@
-// Sprout NOVA Browser Companion (Manifest V3)
-// Privacy guarantee: inspects ONLY active tab hostname and duration.
-// Never injects content scripts, never reads page DOM/text, and never embeds Gemini API keys.
+import {
+  buildDeviceRegistrationDoc,
+  buildDnrDynamicRules,
+  buildFirestoreActivityEventDoc,
+  capSegmentElapsedSeconds,
+  classifyDomain,
+  extractHostname,
+  firestoreDocBaseUrl,
+  syncWindowsNativeBridge,
+  todayDateKey
+} from "./core_logic.js";
+import {
+  BYPASS_DURATION_MS,
+  EXTENSION_APP_VERSION,
+  IDLE_THRESHOLD_SECONDS,
+  NATIVE_BRIDGE_HOST,
+  NOVA_DATABASE_ID,
+  NOVA_PROJECT_ID
+} from "./nova_constants.js";
 
 const SYNC_ALARM = "nova_sync_alarm";
+const HEARTBEAT_ALARM = "nova_segment_flush_alarm";
+const BYPASS_END_ALARM = "nova_bypass_relock_alarm";
 
-const DEFAULT_RULES = [
-  { domain: "scholar.google.com", category: "STUDY", shieldBlocked: false },
-  { domain: "coursera.org", category: "STUDY", shieldBlocked: false },
-  { domain: "khanacademy.org", category: "STUDY", shieldBlocked: false },
-  { domain: "arxiv.org", category: "STUDY", shieldBlocked: false },
-  { domain: "notion.so", category: "PRODUCTIVE", shieldBlocked: false },
-  { domain: "docs.google.com", category: "PRODUCTIVE", shieldBlocked: false },
-  { domain: "youtube.com", category: "DISTRACTION", shieldBlocked: true },
-  { domain: "reddit.com", category: "DISTRACTION", shieldBlocked: true },
-  { domain: "tiktok.com", category: "BLOCKED", shieldBlocked: true },
-  { domain: "instagram.com", category: "DISTRACTION", shieldBlocked: true },
-  { domain: "x.com", category: "DISTRACTION", shieldBlocked: true }
-];
-
-let activeDomain = null;
-let activeStartedAtMs = Date.now();
-
-function todayDateKey() {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, "0");
-  const d = String(now.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
+async function getConfig() {
+  const data = await chrome.storage.local.get([
+    "deviceId",
+    "deviceName",
+    "firebaseApiKey",
+    "oauthClientId",
+    "userId",
+    "userEmail",
+    "userDisplayName",
+    "idToken",
+    "refreshToken",
+    "tokenExpiresAtMs",
+    "monitoringPaused",
+    "focusShieldActive",
+    "remoteLeaseActive",
+    "bypassUntilMs",
+    "customRules",
+    "dailyBuckets",
+    "activeTracking",
+    "lastSyncAtMs",
+    "lastNativeBridgeStatus"
+  ]);
+  if (!data.deviceId) {
+    data.deviceId = "browser_" + crypto.randomUUID().replace(/-/g, "").slice(0, 14);
+    await chrome.storage.local.set({ deviceId: data.deviceId });
+  }
+  if (!data.deviceName) {
+    data.deviceName = "NOVA Chrome Browser";
+    await chrome.storage.local.set({ deviceName: data.deviceName });
+  }
+  return data;
 }
 
-function extractHostname(urlString) {
+async function ensureValidIdToken() {
+  const cfg = await getConfig();
+  if (!cfg.userId || !cfg.refreshToken || !cfg.firebaseApiKey) {
+    return cfg.idToken ? cfg : null;
+  }
+  const now = Date.now();
+  if (cfg.idToken && cfg.tokenExpiresAtMs && now < cfg.tokenExpiresAtMs - 60_000) {
+    return cfg;
+  }
   try {
-    const url = new URL(urlString);
-    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-    return url.hostname.replace(/^www\./i, "").toLowerCase();
+    const resp = await fetch(
+      `https://securetoken.googleapis.com/v1/token?key=${encodeURIComponent(cfg.firebaseApiKey)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          refresh_token: cfg.refreshToken
+        }).toString()
+      }
+    );
+    if (!resp.ok) return null;
+    const json = await resp.json();
+    const expiresInSec = Number(json.expires_in || 3600);
+    const updated = {
+      idToken: json.id_token,
+      refreshToken: json.refresh_token || cfg.refreshToken,
+      tokenExpiresAtMs: Date.now() + expiresInSec * 1000,
+      userId: json.user_id || cfg.userId
+    };
+    await chrome.storage.local.set(updated);
+    return { ...cfg, ...updated };
   } catch {
     return null;
   }
 }
 
-async function getConfig() {
-  const data = await chrome.storage.local.get([
-    "deviceId",
-    "firebaseProjectId",
-    "firestoreDatabaseId",
-    "userId",
-    "idToken",
-    "monitoringPaused",
-    "focusShieldActive",
-    "bypassUntilMs",
-    "customRules",
-    "dailyBuckets"
-  ]);
-  if (!data.deviceId) {
-    data.deviceId = "browser_" + crypto.randomUUID().replace(/-/g, "").slice(0, 12);
-    await chrome.storage.local.set({ deviceId: data.deviceId });
-  }
-  return data;
-}
-
-function classifyDomain(hostname, customRules) {
-  const combined = [...(customRules || []), ...DEFAULT_RULES];
-  const match = combined.find(
-    (r) => hostname === r.domain || hostname.endsWith("." + r.domain)
-  );
-  return match || { domain: hostname, category: "NEUTRAL", shieldBlocked: false };
+async function applyDeclarativeShieldRules() {
+  const cfg = await getConfig();
+  const effectiveShield = Boolean(cfg.focusShieldActive || cfg.remoteLeaseActive);
+  const rules = buildDnrDynamicRules({
+    customRules: cfg.customRules,
+    focusShieldActive: effectiveShield,
+    monitoringPaused: Boolean(cfg.monitoringPaused),
+    bypassUntilMs: cfg.bypassUntilMs || 0,
+    nowMs: Date.now(),
+    blockedBaseUrl: chrome.runtime.getURL("blocked.html")
+  });
+  const existing = await chrome.declarativeNetRequest.getDynamicRules();
+  const removeRuleIds = existing.map((r) => r.id);
+  await chrome.declarativeNetRequest.updateDynamicRules({
+    removeRuleIds,
+    addRules: rules
+  });
 }
 
 async function flushCurrentSegment() {
-  const now = Date.now();
-  if (!activeDomain) {
-    activeStartedAtMs = now;
-    return;
-  }
-  const elapsedSec = Math.floor((now - activeStartedAtMs) / 1000);
-  activeStartedAtMs = now;
-  if (elapsedSec < 5) return;
-
   const cfg = await getConfig();
-  if (cfg.monitoringPaused) return;
+  const active = cfg.activeTracking;
+  const now = Date.now();
+  if (!active || !active.domain) return;
+
+  const elapsedSec = capSegmentElapsedSeconds(active.startedAtMs, now);
+  await chrome.storage.local.set({
+    activeTracking: { ...active, startedAtMs: now }
+  });
+  if (elapsedSec <= 0 || cfg.monitoringPaused || !active.windowFocused) return;
 
   const dateKey = todayDateKey();
-  const rule = classifyDomain(activeDomain, cfg.customRules);
+  const rule = classifyDomain(active.domain, cfg.customRules);
   const buckets = cfg.dailyBuckets || {};
   const dayBucket = buckets[dateKey] || {};
-  const existing = dayBucket[activeDomain] || {
-    domain: activeDomain,
+  const existing = dayBucket[active.domain] || {
+    domain: active.domain,
     category: rule.category,
     durationSeconds: 0,
     startedAt: now - elapsedSec * 1000,
@@ -95,133 +138,443 @@ async function flushCurrentSegment() {
   existing.endedAt = now;
   existing.category = rule.category;
 
-  dayBucket[activeDomain] = existing;
+  dayBucket[active.domain] = existing;
   buckets[dateKey] = dayBucket;
   await chrome.storage.local.set({ dailyBuckets: buckets });
 }
 
-async function handleActiveUrlChange(tabId, urlString) {
+async function updateTrackingFromTab(tab) {
   await flushCurrentSegment();
-  const host = extractHostname(urlString);
-  activeDomain = host;
-  activeStartedAtMs = Date.now();
+  const host = tab && tab.url ? extractHostname(tab.url) : null;
+  const winFocused = tab ? await isWindowFocused(tab.windowId) : false;
+
+  await chrome.storage.local.set({
+    activeTracking: host
+      ? { domain: host, startedAtMs: Date.now(), windowFocused: winFocused }
+      : null
+  });
 
   if (!host) return;
   const cfg = await getConfig();
-  const now = Date.now();
-  const bypassed = cfg.bypassUntilMs && now < cfg.bypassUntilMs;
-  if (cfg.focusShieldActive && !cfg.monitoringPaused && !bypassed) {
+  const effectiveShield = Boolean(cfg.focusShieldActive || cfg.remoteLeaseActive);
+  const bypassed = cfg.bypassUntilMs && Date.now() < cfg.bypassUntilMs;
+  if (effectiveShield && !cfg.monitoringPaused && !bypassed && tab?.id != null) {
     const rule = classifyDomain(host, cfg.customRules);
     if (rule.shieldBlocked || rule.category === "BLOCKED") {
       const blockedPage =
-        chrome.runtime.getURL("blocked.html") +
-        "?domain=" +
-        encodeURIComponent(host);
-      chrome.tabs.update(tabId, { url: blockedPage });
+        chrome.runtime.getURL("blocked.html") + "?domain=" + encodeURIComponent(host);
+      chrome.tabs.update(tab.id, { url: blockedPage }).catch(() => undefined);
     }
   }
 }
 
-async function syncBucketsToFirestore() {
-  await flushCurrentSegment();
-  const cfg = await getConfig();
-  if (!cfg.firebaseProjectId || !cfg.firestoreDatabaseId || !cfg.userId || !cfg.idToken) {
-    return { synced: 0, reason: "missing_config" };
+async function isWindowFocused(windowId) {
+  if (windowId === chrome.windows.WINDOW_ID_NONE) return false;
+  try {
+    const win = await chrome.windows.get(windowId);
+    return Boolean(win && win.focused);
+  } catch {
+    return true;
   }
-  const dateKey = todayDateKey();
-  const dayBucket = (cfg.dailyBuckets && cfg.dailyBuckets[dateKey]) || {};
-  const entries = Object.values(dayBucket).filter((e) => e.durationSeconds >= 10);
-  if (entries.length === 0) return { synced: 0, reason: "empty" };
+}
 
-  const base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-    cfg.firebaseProjectId
-  )}/databases/${encodeURIComponent(cfg.firestoreDatabaseId)}/documents`;
+async function patchFirestoreDoc(path, body, idToken) {
+  const url = `${firestoreDocBaseUrl(NOVA_PROJECT_ID, NOVA_DATABASE_ID)}/${path}`;
+  const resp = await fetch(url, {
+    method: "PATCH",
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify(body)
+  });
+  return resp.ok;
+}
+
+async function pullCloudPolicies(cfg) {
+  if (!cfg?.userId || !cfg?.idToken) return;
+  const base = firestoreDocBaseUrl(NOVA_PROJECT_ID, NOVA_DATABASE_ID);
+  const headers = { Authorization: `Bearer ${cfg.idToken}` };
+
+  // 1. Check focusLeases/active
+  try {
+    const leaseResp = await fetch(
+      `${base}/users/${encodeURIComponent(cfg.userId)}/focusLeases/active`,
+      { headers }
+    );
+    if (leaseResp.ok) {
+      const doc = await leaseResp.json();
+      const f = doc.fields || {};
+      const status = f.status?.stringValue || "";
+      const expiresAt = Number(f.leaseExpiresAt?.integerValue || 0);
+      const isRemoteActive = status === "ACTIVE" && expiresAt > Date.now();
+      await chrome.storage.local.set({ remoteLeaseActive: isRemoteActive });
+    } else if (leaseResp.status === 404) {
+      await chrome.storage.local.set({ remoteLeaseActive: false });
+    }
+  } catch {
+    // ignore transient network errors
+  }
+
+  // 2. Pull shared appRules
+  try {
+    const rulesResp = await fetch(
+      `${base}/users/${encodeURIComponent(cfg.userId)}/appRules?pageSize=100`,
+      { headers }
+    );
+    if (rulesResp.ok) {
+      const data = await rulesResp.json();
+      const docs = Array.isArray(data.documents) ? data.documents : [];
+      const syncedRules = docs
+        .map((d) => {
+          const f = d.fields || {};
+          return {
+            domain: f.packageOrDomain?.stringValue || "",
+            platform: f.platform?.stringValue || "BROWSER",
+            category: f.category?.stringValue || "NEUTRAL",
+            shieldBlocked: Boolean(f.shieldBlocked?.booleanValue)
+          };
+        })
+        .filter((r) => r.domain);
+      await chrome.storage.local.set({ cloudAppRules: syncedRules });
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function sendNativeMessagePromise(payload) {
+  return new Promise((resolve) => {
+    try {
+      chrome.runtime.sendNativeMessage(NATIVE_BRIDGE_HOST, payload, (response) => {
+        if (chrome.runtime.lastError) {
+          resolve({ ok: false, error: chrome.runtime.lastError.message });
+          return;
+        }
+        resolve(response || { ok: false, error: "empty_response" });
+      });
+    } catch (err) {
+      resolve({ ok: false, error: String(err) });
+    }
+  });
+}
+
+async function syncAllToFirestore() {
+  await flushCurrentSegment();
+  const cfg = await ensureValidIdToken();
+  if (!cfg || !cfg.userId || !cfg.idToken) {
+    return { synced: 0, windowsUploaded: 0, reason: "signed_out" };
+  }
+
+  await pullCloudPolicies(cfg);
+  await applyDeclarativeShieldRules();
+
+  // Upsert BROWSER DeviceRegistration
   const nowIso = new Date().toISOString();
+  await patchFirestoreDoc(
+    `users/${encodeURIComponent(cfg.userId)}/devices/${encodeURIComponent(cfg.deviceId)}`,
+    buildDeviceRegistrationDoc({
+      userId: cfg.userId,
+      deviceId: cfg.deviceId,
+      platform: "BROWSER",
+      deviceName: cfg.deviceName || "NOVA Chrome Browser",
+      monitoringEnabled: !cfg.monitoringPaused,
+      shieldEnabled: Boolean(cfg.focusShieldActive || cfg.remoteLeaseActive),
+      monitoringPaused: Boolean(cfg.monitoringPaused),
+      permissionStatus: "GRANTED",
+      appVersion: EXTENSION_APP_VERSION,
+      nowIso
+    }),
+    cfg.idToken
+  ).catch(() => false);
+
+  // Sync Chrome Extension domain buckets
+  const refreshedCfg = await getConfig();
+  const dateKey = todayDateKey();
+  const dayBucket = (refreshedCfg.dailyBuckets && refreshedCfg.dailyBuckets[dateKey]) || {};
+  const entries = Object.values(dayBucket).filter((e) => e.durationSeconds >= 10);
 
   let synced = 0;
   for (const item of entries) {
     const safeDomain = item.domain.replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 64);
-    const docId = `${cfg.deviceId}_${dateKey}_${safeDomain}`.slice(0, 120);
-    const url = `${base}/users/${encodeURIComponent(cfg.userId)}/activityEvents/${encodeURIComponent(docId)}`;
+    const docId = `${refreshedCfg.deviceId}_${dateKey}_${safeDomain}`.slice(0, 120);
+    const body = buildFirestoreActivityEventDoc({
+      userId: refreshedCfg.userId,
+      deviceId: refreshedCfg.deviceId,
+      platform: "BROWSER",
+      applicationIdentifier: "chrome",
+      domain: item.domain,
+      activityCategory: item.category,
+      dateKey,
+      startedAt: item.startedAt,
+      endedAt: item.endedAt,
+      durationSeconds: item.durationSeconds,
+      eventSource: "BROWSER_EXTENSION",
+      nowIso
+    });
+    const ok = await patchFirestoreDoc(
+      `users/${encodeURIComponent(refreshedCfg.userId)}/activityEvents/${encodeURIComponent(docId)}`,
+      body,
+      refreshedCfg.idToken
+    ).catch(() => false);
+    if (ok) synced++;
+  }
 
-    const body = {
-      fields: {
-        userId: { stringValue: cfg.userId },
-        deviceId: { stringValue: cfg.deviceId },
-        platform: { stringValue: "BROWSER" },
-        applicationIdentifier: { stringValue: "chrome" },
-        domain: { stringValue: item.domain },
-        activityCategory: { stringValue: item.category },
-        dateKey: { stringValue: dateKey },
-        startedAt: { integerValue: String(Math.floor(item.startedAt)) },
-        endedAt: { integerValue: String(Math.floor(item.endedAt)) },
-        durationSeconds: { integerValue: String(Math.floor(item.durationSeconds)) },
-        eventSource: { stringValue: "BROWSER_EXTENSION" },
-        sessionId: { stringValue: "" },
-        syncTimestamp: { timestampValue: nowIso },
-        createdAt: { timestampValue: nowIso },
-        updatedAt: { timestampValue: nowIso }
-      }
-    };
-
-    try {
-      const resp = await fetch(url, {
-        method: "PATCH",
-        headers: {
-          Authorization: `Bearer ${cfg.idToken}`,
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify(body)
-      });
-      if (resp.ok) synced++;
-    } catch {
-      // Retain local bucket for next alarm retry
+  // Relay Windows Companion native bridge queue
+  const winRulesMap = {};
+  for (const r of [...(refreshedCfg.cloudAppRules || []), ...(refreshedCfg.customRules || [])]) {
+    if (r.platform === "WINDOWS" && (r.shieldBlocked || r.category === "BLOCKED")) {
+      winRulesMap[String(r.domain).toLowerCase()] = "BLOCKED";
     }
   }
-  return { synced, reason: "ok" };
+  const bridgeResult = await syncWindowsNativeBridge({
+    sendNative: sendNativeMessagePromise,
+    uploadWindowsDevice: async (winDev) => {
+      if (!winDev?.deviceId) return false;
+      return patchFirestoreDoc(
+        `users/${encodeURIComponent(refreshedCfg.userId)}/devices/${encodeURIComponent(
+          winDev.deviceId
+        )}`,
+        buildDeviceRegistrationDoc({
+          userId: refreshedCfg.userId,
+          deviceId: winDev.deviceId,
+          platform: "WINDOWS",
+          deviceName: winDev.deviceName || "Windows Companion",
+          monitoringEnabled: !winDev.monitoringPaused,
+          shieldEnabled: Boolean(refreshedCfg.focusShieldActive || refreshedCfg.remoteLeaseActive),
+          monitoringPaused: Boolean(winDev.monitoringPaused),
+          permissionStatus: winDev.permissionStatus || "GRANTED",
+          appVersion: winDev.appVersion || "1.0.0",
+          lastSeenAt: winDev.lastSeenAt || Date.now(),
+          nowIso
+        }),
+        refreshedCfg.idToken
+      ).catch(() => false);
+    },
+    uploadEvent: async (ev) => {
+      const safeApp = String(ev.applicationIdentifier || "app")
+        .replace(/[^a-zA-Z0-9_.-]/g, "_")
+        .slice(0, 48);
+      const safeId = String(ev.eventId || `${ev.deviceId}_${ev.dateKey}_${safeApp}`)
+        .replace(/[^a-zA-Z0-9_.-]/g, "_")
+        .slice(0, 120);
+      const payload = buildFirestoreActivityEventDoc({
+        userId: refreshedCfg.userId,
+        deviceId: ev.deviceId,
+        platform: "WINDOWS",
+        applicationIdentifier: ev.applicationIdentifier,
+        domain: "",
+        activityCategory: ev.activityCategory,
+        dateKey: ev.dateKey,
+        startedAt: ev.startedAt,
+        endedAt: ev.endedAt,
+        durationSeconds: ev.durationSeconds,
+        eventSource: "WINDOWS_AGENT",
+        sessionId: ev.sessionId || "",
+        nowIso
+      });
+      return patchFirestoreDoc(
+        `users/${encodeURIComponent(refreshedCfg.userId)}/activityEvents/${encodeURIComponent(safeId)}`,
+        payload,
+        refreshedCfg.idToken
+      ).catch(() => false);
+    },
+    policyPayload: {
+      focusShieldActive: Boolean(refreshedCfg.focusShieldActive || refreshedCfg.remoteLeaseActive),
+      monitoringPaused: Boolean(refreshedCfg.monitoringPaused),
+      rules: winRulesMap
+    }
+  });
+
+  await chrome.storage.local.set({
+    lastSyncAtMs: Date.now(),
+    lastNativeBridgeStatus: bridgeResult
+  });
+
+  return {
+    synced,
+    windowsUploaded: bridgeResult.acked || 0,
+    bridgeConnected: bridgeResult.connected,
+    reason: "ok"
+  };
 }
 
-chrome.runtime.onInstalled.addListener(() => {
-  chrome.alarms.create(SYNC_ALARM, { periodInMinutes: 5 });
+async function signInWithGoogleOAuth() {
+  const cfg = await getConfig();
+  if (!cfg.oauthClientId || !cfg.firebaseApiKey) {
+    throw new Error(
+      "Configure your Google OAuth Client ID and Firebase Web API Key once in Extension Settings before signing in."
+    );
+  }
+  const redirectUri = chrome.identity.getRedirectURL();
+  const nonce = crypto.randomUUID();
+  const authUrl =
+    "https://accounts.google.com/o/oauth2/v2/auth?" +
+    new URLSearchParams({
+      client_id: cfg.oauthClientId,
+      response_type: "id_token",
+      redirect_uri: redirectUri,
+      scope: "openid email profile",
+      nonce,
+      prompt: "select_account"
+    }).toString();
+
+  const responseUrl = await chrome.identity.launchWebAuthFlow({
+    url: authUrl,
+    interactive: true
+  });
+  const hash = new URL(responseUrl).hash.replace(/^#/, "");
+  const params = new URLSearchParams(hash);
+  const googleIdToken = params.get("id_token");
+  if (!googleIdToken) {
+    throw new Error("Google OAuth did not return an ID token.");
+  }
+
+  const firebaseResp = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=${encodeURIComponent(
+      cfg.firebaseApiKey
+    )}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        postBody: `id_token=${encodeURIComponent(googleIdToken)}&providerId=google.com`,
+        requestUri: redirectUri,
+        returnIdpCredential: true,
+        returnSecureToken: true
+      })
+    }
+  );
+  if (!firebaseResp.ok) {
+    const errText = await firebaseResp.text();
+    throw new Error(`Firebase signInWithIdp failed: ${errText}`);
+  }
+  const fb = await firebaseResp.json();
+  const expiresAtMs = Date.now() + Number(fb.expiresIn || 3600) * 1000;
+  await chrome.storage.local.set({
+    userId: fb.localId,
+    userEmail: fb.email || "",
+    userDisplayName: fb.displayName || "Learner",
+    idToken: fb.idToken,
+    refreshToken: fb.refreshToken,
+    tokenExpiresAtMs: expiresAtMs
+  });
+  await syncAllToFirestore();
+  return { ok: true, userId: fb.localId, email: fb.email };
+}
+
+chrome.runtime.onInstalled.addListener(async () => {
+  chrome.alarms.create(SYNC_ALARM, { periodInMinutes: 3 });
+  chrome.alarms.create(HEARTBEAT_ALARM, { periodInMinutes: 1 });
+  chrome.idle.setDetectionInterval(IDLE_THRESHOLD_SECONDS);
+  await applyDeclarativeShieldRules();
 });
 
-chrome.alarms.onAlarm.addListener((alarm) => {
+chrome.runtime.onStartup.addListener(async () => {
+  chrome.idle.setDetectionInterval(IDLE_THRESHOLD_SECONDS);
+  await applyDeclarativeShieldRules();
+});
+
+chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name === SYNC_ALARM) {
-    syncBucketsToFirestore();
+    await syncAllToFirestore();
+  } else if (alarm.name === HEARTBEAT_ALARM) {
+    await flushCurrentSegment();
+  } else if (alarm.name === BYPASS_END_ALARM) {
+    await chrome.storage.local.set({ bypassUntilMs: 0 });
+    await applyDeclarativeShieldRules();
   }
 });
 
 chrome.tabs.onActivated.addListener(async ({ tabId }) => {
   try {
     const tab = await chrome.tabs.get(tabId);
-    if (tab && tab.url) await handleActiveUrlChange(tabId, tab.url);
+    await updateTrackingFromTab(tab);
   } catch {
-    // Ignore closed tabs
+    // closed tab
   }
 });
 
-chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
+chrome.tabs.onUpdated.addListener(async (_tabId, changeInfo, tab) => {
   if (changeInfo.url && tab.active) {
-    await handleActiveUrlChange(tabId, changeInfo.url);
+    await updateTrackingFromTab(tab);
+  }
+});
+
+chrome.windows.onFocusChanged.addListener(async (windowId) => {
+  await flushCurrentSegment();
+  if (windowId === chrome.windows.WINDOW_ID_NONE) {
+    const cfg = await getConfig();
+    if (cfg.activeTracking) {
+      await chrome.storage.local.set({
+        activeTracking: { ...cfg.activeTracking, startedAtMs: Date.now(), windowFocused: false }
+      });
+    }
+    return;
+  }
+  try {
+    const [activeTab] = await chrome.tabs.query({ active: true, windowId });
+    if (activeTab) await updateTrackingFromTab(activeTab);
+  } catch {
+    // ignore
   }
 });
 
 chrome.idle.onStateChanged.addListener(async (state) => {
   if (state !== "active") {
     await flushCurrentSegment();
-    activeDomain = null;
+    await chrome.storage.local.set({ activeTracking: null });
+  } else {
+    try {
+      const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      if (tab) await updateTrackingFromTab(tab);
+    } catch {
+      // ignore
+    }
+  }
+});
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (
+    area === "local" &&
+    (changes.focusShieldActive ||
+      changes.remoteLeaseActive ||
+      changes.monitoringPaused ||
+      changes.customRules ||
+      changes.bypassUntilMs)
+  ) {
+    applyDeclarativeShieldRules().catch(() => undefined);
   }
 });
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  if (msg && msg.type === "SYNC_NOW") {
-    syncBucketsToFirestore().then(sendResponse);
+  if (!msg) return false;
+  if (msg.type === "SYNC_NOW") {
+    syncAllToFirestore().then(sendResponse);
     return true;
   }
-  if (msg && msg.type === "BYPASS_2MIN") {
-    chrome.storage.local.set({ bypassUntilMs: Date.now() + 120_000 }).then(() => {
+  if (msg.type === "BYPASS_2MIN") {
+    const until = Date.now() + BYPASS_DURATION_MS;
+    chrome.storage.local.set({ bypassUntilMs: until }).then(async () => {
+      chrome.alarms.create(BYPASS_END_ALARM, { when: until });
+      await applyDeclarativeShieldRules();
       sendResponse({ ok: true });
     });
+    return true;
+  }
+  if (msg.type === "GOOGLE_SIGN_IN") {
+    signInWithGoogleOAuth()
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: err.message }));
+    return true;
+  }
+  if (msg.type === "SIGN_OUT") {
+    chrome.storage.local
+      .remove(["userId", "userEmail", "userDisplayName", "idToken", "refreshToken", "tokenExpiresAtMs", "remoteLeaseActive"])
+      .then(async () => {
+        await applyDeclarativeShieldRules();
+        sendResponse({ ok: true });
+      });
     return true;
   }
   return false;

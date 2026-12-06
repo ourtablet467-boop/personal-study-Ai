@@ -1,26 +1,37 @@
 {
   "manifest_version": 3,
-  "name": "Sprout NOVA Study Companion",
-  "version": "1.0.0",
-  "description": "Tracks study vs distraction domain time during focus sessions and syncs aggregated summaries to your Sprout Firebase account. Zero page text capture and zero embedded AI keys.",
+  "name": "NOVA Browser Companion",
+  "version": "1.1.0",
+  "description": "Privacy-first study vs distraction hostname tracking, declarative Focus Shield, and Windows local bridge relay synced to your NOVA Firebase account.",
   "permissions": [
     "tabs",
     "storage",
     "alarms",
     "notifications",
-    "idle"
+    "idle",
+    "identity",
+    "declarativeNetRequest",
+    "nativeMessaging"
   ],
   "host_permissions": [
     "https://firestore.googleapis.com/*",
     "https://identitytoolkit.googleapis.com/*",
-    "https://securetoken.googleapis.com/*"
+    "https://securetoken.googleapis.com/*",
+    "https://accounts.google.com/*"
   ],
   "background": {
-    "service_worker": "background.js"
+    "service_worker": "background.js",
+    "type": "module"
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "Sprout NOVA"
+    "default_title": "NOVA Browser Companion"
   },
-  "options_page": "options.html"
+  "options_page": "options.html",
+  "web_accessible_resources": [
+    {
+      "resources": ["blocked.html", "blocked.js", "styles.css"],
+      "matches": ["<all_urls>"]
+    }
+  ]
 }

@@ -55,6 +55,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.ai.AiGuardSnapshot
 import com.example.alarm.WakeAlarmConfig
+import com.example.core.OfflinePendingFocusRecord
 import com.example.model.AcademicRecord
 import com.example.model.AccountabilityMode
 import com.example.model.ActivityCategory
@@ -62,6 +63,8 @@ import com.example.model.AppLanguage
 import com.example.model.CompanionMessage
 import com.example.model.CompanionMood
 import com.example.model.DevicePlatform
+import com.example.model.DeviceRegistration
+import com.example.model.FocusSessionLease
 import com.example.model.MemoryCategory
 import com.example.model.MemorySource
 import com.example.model.MessageType
@@ -119,7 +122,16 @@ fun ProfileHubScreen(
     onUpdateWakeAlarm: (showBanner: Boolean, (WakeAlarmConfig) -> WakeAlarmConfig) -> Unit = { _, _ -> },
     onToggleFavoriteWakeMessage: (String) -> Unit = {},
     onGenerateAiWakeMessage: () -> Unit = {},
-    onRemoveCachedAiWakeMessage: (String) -> Unit = {}
+    onRemoveCachedAiWakeMessage: (String) -> Unit = {},
+    devices: List<DeviceRegistration> = emptyList(),
+    localDeviceId: String = "android_device",
+    activeFocusLease: FocusSessionLease? = null,
+    offlinePendingSessions: List<OfflinePendingFocusRecord> = emptyList(),
+    onTransferLeaseHere: (FocusSessionLease) -> Unit = {},
+    onReconcileOfflineNow: () -> Unit = {},
+    onRenameDevice: (String, String) -> Unit = { _, _ -> },
+    onRevokeDevice: (String) -> Unit = {},
+    onRemoveDevice: (String) -> Unit = {}
 ) {
     var selectedSubTab by rememberSaveable { mutableIntStateOf(initialSubTab) }
     var showAiChatOverlay by rememberSaveable { mutableStateOf(false) }
@@ -170,7 +182,7 @@ fun ProfileHubScreen(
 
     val lang = AppLanguage.fromWire(data.profile.preferredLanguage)
     val strings = NovaStrings.get(lang)
-    val subTabLabels = listOf(strings.knowMeTab, strings.recordsTab, strings.settingsTab)
+    val subTabLabels = listOf(strings.knowMeTab, strings.recordsTab, strings.settingsTab, "Devices")
 
     Column(
         modifier = modifier
@@ -270,7 +282,7 @@ fun ProfileHubScreen(
                 modifier = Modifier.weight(1f)
             )
 
-            else -> Column(
+            2 -> Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
@@ -302,6 +314,21 @@ fun ProfileHubScreen(
                     modifier = Modifier.weight(1f)
                 )
             }
+
+            else -> DevicesAndSyncScreen(
+                devices = devices,
+                localDeviceId = localDeviceId,
+                activeFocusLease = activeFocusLease,
+                offlinePendingSessions = offlinePendingSessions,
+                syncStatus = data.syncStatus,
+                wakeAlarmPrimaryDeviceId = wakeAlarmConfig.primaryDeviceId,
+                onTransferLeaseHere = onTransferLeaseHere,
+                onReconcileOfflineNow = onReconcileOfflineNow,
+                onRenameDevice = onRenameDevice,
+                onRevokeDevice = onRevokeDevice,
+                onRemoveDevice = onRemoveDevice,
+                modifier = Modifier.weight(1f)
+            )
         }
     }
 }

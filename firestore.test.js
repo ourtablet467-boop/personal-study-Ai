@@ -535,3 +535,268 @@ test("Wake alarms: owner CRUD, range validation, and cross-user isolation", asyn
   );
 });
 
+test("Universal Ecosystem: device revocation blocks telemetry, sessions, and focus leases", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 5000);
+  const nowMs = Date.now() - 2000;
+
+  // Register NOVA Desk & Windows Companion devices
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("devices").doc("desk_laptop_1").set({
+      userId: ALICE_UID,
+      deviceId: "desk_laptop_1",
+      platform: "WEB_DESK",
+      deviceName: "Workstation Browser",
+      monitoringEnabled: false,
+      shieldEnabled: false,
+      monitoringPaused: false,
+      permissionStatus: "GRANTED",
+      appVersion: "1.0.0",
+      deviceSchemaVersion: 2,
+      lastSeenAt: nowMs,
+      revokedAt: 0,
+      lastSyncAt: now,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("devices").doc("win_pc_1").set({
+      userId: ALICE_UID,
+      deviceId: "win_pc_1",
+      platform: "WINDOWS",
+      deviceName: "Desktop PC",
+      monitoringEnabled: true,
+      shieldEnabled: true,
+      monitoringPaused: false,
+      permissionStatus: "GRANTED",
+      appVersion: "1.0.0",
+      deviceSchemaVersion: 2,
+      lastSeenAt: nowMs,
+      revokedAt: 0,
+      lastSyncAt: now,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Revoking while leaving monitoringEnabled = true MUST fail
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("devices").doc("win_pc_1").update({
+      revokedAt: Date.now() - 1000,
+      monitoringEnabled: true,
+      shieldEnabled: false,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Valid revocation turns off monitoring & shield
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("devices").doc("win_pc_1").update({
+      revokedAt: Date.now() - 900,
+      monitoringEnabled: false,
+      shieldEnabled: false,
+      updatedAt: new Date(Date.now() - 900),
+    })
+  );
+
+  // Revoked device cannot un-revoke itself
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("devices").doc("win_pc_1").update({
+      revokedAt: 0,
+      monitoringEnabled: true,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Revoked device cannot upload activityEvents or claim focusLeases
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("activityEvents").doc("evt_revoked").set({
+      userId: ALICE_UID,
+      deviceId: "win_pc_1",
+      platform: "WINDOWS",
+      applicationIdentifier: "obsidian.exe",
+      domain: "",
+      activityCategory: "STUDY",
+      dateKey: "2026-12-05",
+      startedAt: 1000,
+      endedAt: 2200,
+      durationSeconds: 1200,
+      eventSource: "WINDOWS_AGENT",
+      sessionId: "",
+      syncTimestamp: now,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("focusLeases").doc("active").set({
+      userId: ALICE_UID,
+      sessionId: "sess_revoked",
+      subjectId: "sub_1",
+      subjectName: "Physics",
+      topicTitle: "",
+      targetMinutes: 25,
+      status: "ACTIVE",
+      source: "FOCUS_TIMER",
+      accumulatedSeconds: 0,
+      distractionMinutes: 0,
+      startedEpochMs: nowMs,
+      ownerDeviceId: "win_pc_1",
+      ownerPlatform: "WINDOWS",
+      ownerDeviceName: "Desktop PC",
+      lastHeartbeatAt: nowMs,
+      leaseExpiresAt: nowMs + 90000,
+      transferVersion: 1,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Cross-user device access denied
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("devices").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("devices").doc("desk_laptop_1").delete());
+});
+
+test("Universal Ecosystem: activityEvents monotonic updates & focusLeases versioned transfer", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 5000);
+  const futureMs = Date.now() + 90000;
+  const nowMs = Date.now() - 1000;
+
+  // Monotonic activityEvent create + idempotent replay + shrink rejection
+  const evtRef = aliceDb.collection("users").doc(ALICE_UID).collection("activityEvents").doc("browser_1_2026-12-05_khan");
+  await assertSucceeds(
+    evtRef.set({
+      userId: ALICE_UID,
+      deviceId: "browser_1",
+      platform: "BROWSER",
+      applicationIdentifier: "chrome",
+      domain: "khanacademy.org",
+      activityCategory: "STUDY",
+      dateKey: "2026-12-05",
+      startedAt: 1000,
+      endedAt: 1600,
+      durationSeconds: 600,
+      eventSource: "BROWSER_EXTENSION",
+      sessionId: "",
+      syncTimestamp: now,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Monotonic forward update succeeds
+  await assertSucceeds(
+    evtRef.update({
+      endedAt: 2200,
+      durationSeconds: 1200,
+      syncTimestamp: new Date(Date.now() - 1000),
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Attempting to decrease durationSeconds or mutate startedAt fails
+  await assertFails(
+    evtRef.update({
+      endedAt: 1500,
+      durationSeconds: 500,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    evtRef.update({
+      startedAt: 500,
+      endedAt: 2200,
+      durationSeconds: 1200,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Focus lease: only 'active' doc ID permitted
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("focusLeases").doc("second_lease").set({
+      userId: ALICE_UID,
+      sessionId: "sess_1",
+      subjectId: "sub_1",
+      subjectName: "Physics",
+      topicTitle: "",
+      targetMinutes: 25,
+      status: "ACTIVE",
+      source: "NOVA_DESK",
+      accumulatedSeconds: 0,
+      distractionMinutes: 0,
+      startedEpochMs: nowMs,
+      ownerDeviceId: "desk_1",
+      ownerPlatform: "WEB_DESK",
+      ownerDeviceName: "NOVA Desk",
+      lastHeartbeatAt: nowMs,
+      leaseExpiresAt: futureMs,
+      transferVersion: 1,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  const leaseRef = aliceDb.collection("users").doc(ALICE_UID).collection("focusLeases").doc("active");
+  await assertSucceeds(
+    leaseRef.set({
+      userId: ALICE_UID,
+      sessionId: "sess_1",
+      subjectId: "sub_1",
+      subjectName: "Physics",
+      topicTitle: "Optics",
+      targetMinutes: 25,
+      status: "ACTIVE",
+      source: "NOVA_DESK",
+      accumulatedSeconds: 120,
+      distractionMinutes: 0,
+      startedEpochMs: nowMs,
+      ownerDeviceId: "desk_1",
+      ownerPlatform: "WEB_DESK",
+      ownerDeviceName: "NOVA Desk",
+      lastHeartbeatAt: nowMs,
+      leaseExpiresAt: futureMs,
+      transferVersion: 1,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Silent takeover without bumping transferVersion while un-expired MUST fail
+  await assertFails(
+    leaseRef.update({
+      ownerDeviceId: "android_1",
+      ownerPlatform: "ANDROID",
+      ownerDeviceName: "Pixel Tablet",
+      lastHeartbeatAt: Date.now() - 200,
+      leaseExpiresAt: Date.now() + 90000,
+      transferVersion: 1,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Explicit transfer bumping transferVersion -> 2 succeeds
+  await assertSucceeds(
+    leaseRef.update({
+      ownerDeviceId: "android_1",
+      ownerPlatform: "ANDROID",
+      ownerDeviceName: "Pixel Tablet",
+      accumulatedSeconds: 125,
+      lastHeartbeatAt: Date.now() - 100,
+      leaseExpiresAt: Date.now() + 90000,
+      transferVersion: 2,
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+
+  // Cross-user lease isolation
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("focusLeases").doc("active").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("focusLeases").doc("active").delete());
+});
+
+

@@ -64,7 +64,8 @@ enum class ActivityEventSource(val label: String) {
     MANUAL("Manual"),
     ANDROID_USAGE("Android Usage"),
     WINDOWS_AGENT("Windows Agent"),
-    BROWSER_EXTENSION("Browser Extension");
+    BROWSER_EXTENSION("Browser Extension"),
+    NOVA_DESK("NOVA Desk");
 
     companion object {
         fun fromWire(raw: String?): ActivityEventSource =
@@ -85,14 +86,26 @@ enum class ActivityCategory(val label: String) {
     }
 }
 
-enum class DevicePlatform {
-    ANDROID,
-    WINDOWS,
-    BROWSER;
+enum class DevicePlatform(val displayName: String) {
+    ANDROID("Android Mobile/Tablet"),
+    WINDOWS("Windows Companion"),
+    BROWSER("Chrome Extension"),
+    WEB_DESK("NOVA Desk Web");
 
     companion object {
         fun fromWire(raw: String?): DevicePlatform =
             entries.firstOrNull { it.name == raw } ?: ANDROID
+    }
+}
+
+enum class DevicePermissionStatus {
+    GRANTED,
+    UNAVAILABLE,
+    DENIED;
+
+    companion object {
+        fun fromWire(raw: String?): DevicePermissionStatus =
+            entries.firstOrNull { it.name == raw } ?: UNAVAILABLE
     }
 }
 
@@ -272,10 +285,18 @@ data class DeviceRegistration(
     val deviceName: String = "Android Tablet",
     val monitoringEnabled: Boolean = false,
     val shieldEnabled: Boolean = false,
+    val monitoringPaused: Boolean = false,
+    val permissionStatus: String = DevicePermissionStatus.GRANTED.name,
+    val appVersion: String = "1.0.0",
+    val deviceSchemaVersion: Long = 2L,
+    val lastSeenAt: Long = 0L,
+    val revokedAt: Long = 0L,
     val lastSyncAt: Timestamp? = null,
     val createdAt: Timestamp? = null,
     val updatedAt: Timestamp? = null
-)
+) {
+    fun isRevoked(): Boolean = revokedAt > 0L
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -331,6 +352,64 @@ data class ActiveFocusSessionRecord(
     val createdAt: Timestamp? = null,
     val updatedAt: Timestamp? = null
 )
+
+@Keep
+@IgnoreExtraProperties
+data class FocusSessionLease(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val sessionId: String = "",
+    val subjectId: String = "",
+    val subjectName: String = "",
+    val topicTitle: String = "",
+    val targetMinutes: Long = 25L,
+    val status: String = FocusSessionStatus.ACTIVE.name,
+    val source: String = ActivityEventSource.FOCUS_TIMER.name,
+    val accumulatedSeconds: Long = 0L,
+    val distractionMinutes: Long = 0L,
+    val startedEpochMs: Long = 0L,
+    val ownerDeviceId: String = "",
+    val ownerPlatform: String = DevicePlatform.ANDROID.name,
+    val ownerDeviceName: String = "",
+    val lastHeartbeatAt: Long = 0L,
+    val leaseExpiresAt: Long = 0L,
+    val transferVersion: Long = 1L,
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
+) {
+    fun isTerminal(): Boolean = when (FocusSessionStatus.fromWire(status)) {
+        FocusSessionStatus.COMPLETED,
+        FocusSessionStatus.INTERRUPTED,
+        FocusSessionStatus.CANCELLED -> true
+        else -> false
+    }
+
+    fun isExpired(nowEpochMs: Long = System.currentTimeMillis()): Boolean =
+        leaseExpiresAt <= 0L || leaseExpiresAt <= nowEpochMs
+
+    fun isHeldByOtherDevice(localDeviceId: String, nowEpochMs: Long = System.currentTimeMillis()): Boolean =
+        sessionId.isNotBlank() &&
+            !isTerminal() &&
+            !isExpired(nowEpochMs) &&
+            ownerDeviceId.isNotBlank() &&
+            ownerDeviceId != localDeviceId
+
+    fun computeLiveElapsedSeconds(nowEpochMs: Long = System.currentTimeMillis()): Long {
+        if (FocusSessionStatus.fromWire(status) != FocusSessionStatus.ACTIVE) {
+            return accumulatedSeconds.coerceAtLeast(0L)
+        }
+        val anchor = if (lastHeartbeatAt > 0L) lastHeartbeatAt else startedEpochMs
+        val deltaSec = if (anchor > 0L && nowEpochMs > anchor) ((nowEpochMs - anchor) / 1000L) else 0L
+        return (accumulatedSeconds + deltaSec).coerceIn(0L, 43200L)
+    }
+}
+
+sealed interface FocusLeaseOutcome {
+    data class Acquired(val lease: FocusSessionLease) : FocusLeaseOutcome
+    data class Conflict(val activeLease: FocusSessionLease) : FocusLeaseOutcome
+    data class OfflineLocalOnly(val reason: String) : FocusLeaseOutcome
+    data class Error(val message: String) : FocusLeaseOutcome
+}
 
 @Keep
 @IgnoreExtraProperties

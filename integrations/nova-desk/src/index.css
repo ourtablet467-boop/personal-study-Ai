@@ -1,0 +1,41 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body {
+    background-color: #0E1722;
+    color: #F1F5F9;
+    font-family: Inter, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  }
+
+  :focus-visible {
+    outline: 2px solid #818CF8;
+    outline-offset: 2px;
+  }
+}
+
+.nova-card {
+  @apply rounded-2xl border border-nova-border/90 bg-nova-surface shadow-lg shadow-black/20;
+}
+
+.nova-card-subtle {
+  @apply rounded-xl border border-nova-border/70 bg-nova-surfaceAlt/70;
+}
+
+.nova-btn-primary {
+  @apply inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-500 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-400 active:translate-y-[1px] disabled:cursor-not-allowed disabled:opacity-50;
+}
+
+.nova-btn-secondary {
+  @apply inline-flex items-center justify-center gap-2 rounded-xl border border-nova-border bg-nova-surfaceAlt px-4 py-2.5 text-sm font-semibold text-nova-ink transition hover:border-indigo-400/70 hover:bg-nova-surfaceAlt/90 disabled:cursor-not-allowed disabled:opacity-50;
+}
+
+.nova-btn-danger {
+  @apply inline-flex items-center justify-center gap-2 rounded-xl border border-rose-500/40 bg-rose-500/15 px-3.5 py-2 text-sm font-semibold text-rose-200 transition hover:bg-rose-500/25 disabled:cursor-not-allowed disabled:opacity-50;
+}
+
+.nova-input {
+  @apply w-full rounded-xl border border-nova-border bg-nova-bg/80 px-3.5 py-2.5 text-sm text-nova-ink placeholder:text-slate-400 focus:border-indigo-400 focus:outline-none;
+}

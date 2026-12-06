@@ -107,4 +107,91 @@ class ProgressAnalyticsTest {
         assertFalse(manualTimelineItem.isVerified)
         assertTrue(timerTimelineItem.isVerified)
     }
+
+    @Test
+    fun analyticsSuppressesWindowsBrowserDoubleCountingAndCapsOverlappingIntervals() {
+        val today = "2026-12-05"
+        val trailing30 = (29 downTo 0).map { offset ->
+            val dayNum = 30 - offset
+            if (offset == 0) today else "2026-11-%02d".format(dayNum.coerceIn(1, 30))
+        }
+        val weekSet = trailing30.takeLast(7).toSet()
+
+        val events = listOf(
+            // Chrome Extension logs 20m distraction on reddit.com (100_000..1_300_000)
+            ActivityEvent(
+                id = "browser_reddit",
+                deviceId = "chrome_1",
+                platform = DevicePlatform.BROWSER.name,
+                applicationIdentifier = "reddit.com",
+                domain = "reddit.com",
+                activityCategory = ActivityCategory.DISTRACTION.name,
+                dateKey = today,
+                startedAt = 100_000L,
+                endedAt = 1_300_000L,
+                durationSeconds = 1200L,
+                eventSource = ActivityEventSource.BROWSER_EXTENSION.name
+            ),
+            // Overlapping Chrome Extension event (should union rather than sum both full durations)
+            ActivityEvent(
+                id = "browser_instagram",
+                deviceId = "chrome_1",
+                platform = DevicePlatform.BROWSER.name,
+                applicationIdentifier = "instagram.com",
+                domain = "instagram.com",
+                activityCategory = ActivityCategory.DISTRACTION.name,
+                dateKey = today,
+                startedAt = 700_000L,
+                endedAt = 1_600_000L,
+                durationSeconds = 900L,
+                eventSource = ActivityEventSource.BROWSER_EXTENSION.name
+            ),
+            // Windows companion logs chrome.exe on the same day -> MUST BE SUPPRESSED
+            ActivityEvent(
+                id = "win_chrome",
+                deviceId = "win_1",
+                platform = DevicePlatform.WINDOWS.name,
+                applicationIdentifier = "chrome.exe",
+                activityCategory = ActivityCategory.DISTRACTION.name,
+                dateKey = today,
+                startedAt = 100_000L,
+                endedAt = 1_600_000L,
+                durationSeconds = 1500L,
+                eventSource = ActivityEventSource.WINDOWS_AGENT.name
+            ),
+            // Windows companion logs non-browser IDE pycharm64.exe -> MUST BE KEPT
+            ActivityEvent(
+                id = "win_pycharm",
+                deviceId = "win_1",
+                platform = DevicePlatform.WINDOWS.name,
+                applicationIdentifier = "pycharm64.exe",
+                activityCategory = ActivityCategory.STUDY.name,
+                dateKey = today,
+                startedAt = 2_000_000L,
+                endedAt = 3_800_000L,
+                durationSeconds = 1800L, // 30m
+                eventSource = ActivityEventSource.WINDOWS_AGENT.name
+            )
+        )
+
+        val deduped = ProgressAnalyticsEngine.deduplicateActivityEvents(events)
+        assertFalse(deduped.any { it.id == "win_chrome" })
+        assertTrue(deduped.any { it.id == "win_pycharm" })
+
+        val report = ProgressAnalyticsEngine.buildAnalytics(
+            subjects = emptyList(),
+            topics = emptyList(),
+            logs = emptyList(),
+            activityEvents = events,
+            dailyTargetMinutes = 60,
+            todayKey = today,
+            trailing30Keys = trailing30,
+            weekDateSet = weekSet
+        )
+
+        // [100_000..1_600_000] = 1500s = 25m (not 20+15+25 = 60m)
+        assertEquals(25, report.deviceDistractionMinutesWeek)
+        // pycharm64.exe 1800s = 30m
+        assertEquals(30, report.thirtyDayPoints.last().deviceStudyMinutes)
+    }
 }

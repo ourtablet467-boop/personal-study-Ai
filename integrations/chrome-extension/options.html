@@ -2,29 +2,79 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>Sprout NOVA Browser Settings</title>
-  <style>
-    body { font-family: system-ui, sans-serif; max-width: 560px; margin: 24px auto; padding: 0 16px; color: #1A241E; }
-    label { display: block; font-size: 13px; font-weight: 600; margin-top: 12px; }
-    input, textarea { width: 100%; padding: 8px; margin-top: 4px; border: 1px solid #C5D6CD; border-radius: 6px; box-sizing: border-box; }
-    button { margin-top: 16px; padding: 10px 16px; background: #2E7D5B; color: #fff; border: none; border-radius: 8px; cursor: pointer; }
-  </style>
+  <title>NOVA Browser Companion — Account &amp; Rules</title>
+  <link rel="stylesheet" href="styles.css" />
 </head>
-<body>
-  <h2>Sprout NOVA Browser Connection</h2>
-  <p>Credentials are stored locally in <code>chrome.storage.local</code>. Never embed Gemini API keys here.</p>
-  <label>Firebase Project ID</label>
-  <input id="firebaseProjectId" placeholder="gen-lang-client-0355101189" />
-  <label>Firestore Database ID</label>
-  <input id="firestoreDatabaseId" placeholder="ai-studio-android-sprout-..." />
-  <label>Firebase User UID</label>
-  <input id="userId" placeholder="Your Google Auth UID" />
-  <label>Firebase Auth ID Token (short-lived session token)</label>
-  <input id="idToken" type="password" placeholder="Paste Firebase ID token" />
-  <label>Custom Rules JSON Array (e.g. [{"domain":"example.com","category":"BLOCKED","shieldBlocked":true}])</label>
-  <textarea id="customRules" rows="5">[]</textarea>
-  <button id="saveBtn">Save Local Settings</button>
-  <p id="savedMsg"></p>
-  <script src="options.js"></script>
+<body class="page-body">
+  <div class="card">
+    <h1 style="font-size: 20px;">NOVA Browser Companion</h1>
+    <p>
+      Synced to project <code>gen-lang-client-0652941312</code> • DB
+      <code>ai-studio-android-personal-85f6b1cb-a57e-4f2d-8df0-0b33709c3b31</code>
+    </p>
+    <p style="margin-top: 8px;">
+      <strong>Privacy Guarantee:</strong> Captures only the focused tab hostname and active
+      seconds. Zero page text, DOM scraping, keystrokes, or embedded Gemini keys.
+    </p>
+  </div>
+
+  <div class="card">
+    <h2 style="font-size: 16px;">Google Account Connection</h2>
+    <p id="authStateLine">Checking connection...</p>
+    <label for="deviceNameInput">Browser Device Name</label>
+    <input id="deviceNameInput" placeholder="e.g. Study Laptop Chrome" />
+    <div class="row" style="margin-top: 8px;">
+      <button id="signInBtn" class="btn-primary">Sign In with Google</button>
+      <button id="signOutBtn" class="btn-danger">Sign Out</button>
+    </div>
+
+    <details style="margin-top: 14px;">
+      <summary style="cursor: pointer; font-size: 12px; font-weight: 700; color: #c7d2fe;">
+        One-Time Firebase Web Key &amp; OAuth Client Setup
+      </summary>
+      <p style="margin-top: 6px; font-size: 11px;">
+        Add redirect URI <code id="redirectUriBox"></code> to your Google OAuth Web Client ID, then
+        save these public Firebase client identifiers once (no UID or token pasting needed):
+      </p>
+      <label for="apiKeyInput">Firebase Web API Key</label>
+      <input id="apiKeyInput" placeholder="AIza..." />
+      <label for="oauthClientInput">Google OAuth Client ID</label>
+      <input id="oauthClientInput" placeholder="857057040908-....apps.googleusercontent.com" />
+      <button id="saveSetupBtn" class="btn-secondary">Save Client Configuration</button>
+    </details>
+  </div>
+
+  <div class="card">
+    <h2 style="font-size: 16px;">Domain Rules &amp; Focus Shield</h2>
+    <p>
+      <code>youtube.com</code> is intentionally left unblocked by default so educational lectures
+      work. Add custom distraction or study domains below:
+    </p>
+    <div class="row" style="margin-top: 8px;">
+      <input id="newDomain" placeholder="example.com" />
+      <select id="newCategory">
+        <option value="BLOCKED">Blocked</option>
+        <option value="DISTRACTION">Distraction</option>
+        <option value="STUDY">Study</option>
+        <option value="PRODUCTIVE">Productive</option>
+        <option value="NEUTRAL">Neutral</option>
+      </select>
+    </div>
+    <label style="display: flex; align-items: center; gap: 8px; margin-top: 8px;">
+      <input id="newBlocked" type="checkbox" style="width: auto; margin: 0;" checked />
+      Block during active Focus Shield sessions
+    </label>
+    <button id="addRuleBtn" class="btn-primary">Add Domain Rule</button>
+    <div id="rulesList" style="margin-top: 12px;"></div>
+  </div>
+
+  <div class="card">
+    <h2 style="font-size: 16px;">Windows Companion Native Bridge (<code>com.nova.local_bridge</code>)</h2>
+    <p id="bridgeDetail">Run <code>install_nova_companion.ps1</code> on Windows to link your desktop agent.</p>
+    <button id="testBridgeBtn" class="btn-secondary">Sync &amp; Test Windows Bridge</button>
+  </div>
+
+  <p id="statusMsg" style="color: #86efac; font-weight: 600;"></p>
+  <script type="module" src="options.js"></script>
 </body>
 </html>
