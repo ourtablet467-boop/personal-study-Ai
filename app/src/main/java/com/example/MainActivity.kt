@@ -269,6 +269,7 @@ private fun AuthenticatedNovaShell(
     val activeFullScreenScene by viewModel.activeFullScreenScene.collectAsStateWithLifecycle()
     val pseudoRivals by viewModel.pseudoRivalsState.collectAsStateWithLifecycle()
     val wakeAlarmConfig by viewModel.wakeAlarmState.collectAsStateWithLifecycle()
+    val wakeAlarms by viewModel.wakeAlarmsState.collectAsStateWithLifecycle()
     val wakeAlarmAiGenerating by viewModel.wakeAlarmAiGenerating.collectAsStateWithLifecycle()
     val devices by viewModel.devicesState.collectAsStateWithLifecycle()
     val activeFocusLease by viewModel.activeFocusLeaseState.collectAsStateWithLifecycle()
@@ -641,18 +642,28 @@ private fun AuthenticatedNovaShell(
                                                     },
                                                     initialSubTab = profileInitialSubTab,
                                                     wakeAlarmConfig = wakeAlarmConfig,
+                                                    wakeAlarms = wakeAlarms,
                                                     isWakeAlarmAiGenerating = wakeAlarmAiGenerating,
+                                                    onSaveWakeAlarm = { cfg ->
+                                                        viewModel.saveWakeAlarm(context, cfg)
+                                                    },
+                                                    onToggleWakeAlarm = { id, enabled ->
+                                                        viewModel.toggleWakeAlarm(context, id, enabled)
+                                                    },
+                                                    onDeleteWakeAlarm = { id ->
+                                                        viewModel.deleteWakeAlarm(context, id)
+                                                    },
                                                     onUpdateWakeAlarm = { showBanner, transform ->
                                                         viewModel.updateWakeAlarmConfig(context, showBanner, transform)
                                                     },
-                                                    onToggleFavoriteWakeMessage = { msgId ->
-                                                        viewModel.toggleFavoriteWakeMessage(msgId)
+                                                    onToggleFavoriteWakeMessage = { alarmId, msgId ->
+                                                        viewModel.toggleFavoriteWakeMessage(alarmId, msgId)
                                                     },
-                                                    onGenerateAiWakeMessage = {
-                                                        viewModel.generateAiWakeMessage(data)
+                                                    onGenerateAiWakeMessage = { alarmId ->
+                                                        viewModel.generateAiWakeMessage(data, alarmId)
                                                     },
-                                                    onRemoveCachedAiWakeMessage = { txt ->
-                                                        viewModel.removeCachedAiWakeMessage(txt)
+                                                    onRemoveCachedAiWakeMessage = { alarmId, txt ->
+                                                        viewModel.removeCachedAiWakeMessage(alarmId, txt)
                                                     },
                                                     devices = devices,
                                                     localDeviceId = localDeviceId,

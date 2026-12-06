@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.callbackFlow
 import org.json.JSONObject
 
 data class LightRoutineSnapshot(
+    val alarmId: String = "primary",
     val currentLux: Float = 0f,
     val thresholdLux: Float = 75f,
     val sensorAvailable: Boolean = true,
@@ -18,11 +19,12 @@ data class LightRoutineSnapshot(
     val isInGraceWindow: Boolean = false,
     val graceRemainingSec: Int = 0,
     val confirmedElapsedMs: Long = 0L,
-    val requiredDurationMs: Long = 10L * 60_000L,
+    val requiredDurationMs: Long = 25L * 60_000L,
     val manuallyConfirmed: Boolean = false,
     val completed: Boolean = false,
     val darknessResetCount: Int = 0,
-    val alarmRetriggeredByDarkness: Boolean = false
+    val alarmRetriggeredByDarkness: Boolean = false,
+    val protocolState: WakeProtocolState = WakeProtocolState.WAITING_FOR_LIGHT_CONFIRMATION
 ) {
     val progressFraction: Float
         get() = if (requiredDurationMs <= 0L) 1f else {
@@ -34,6 +36,7 @@ data class LightRoutineSnapshot(
 }
 
 data class LightRoutinePersistedState(
+    val alarmId: String = "primary",
     val triggerEpochMs: Long = 0L,
     val confirmedElapsedMs: Long = 0L,
     val darknessAccumMs: Long = 0L,
@@ -41,20 +44,26 @@ data class LightRoutinePersistedState(
     val manuallyConfirmed: Boolean = false,
     val completed: Boolean = false,
     val darknessResetCount: Int = 0,
-    val alarmRetriggeredByDarkness: Boolean = false
+    val alarmRetriggeredByDarkness: Boolean = false,
+    val protocolState: WakeProtocolState = WakeProtocolState.WAITING_FOR_LIGHT_CONFIRMATION,
+    val interruptedByReboot: Boolean = false
 )
 
 /**
- * Lifecycle-safe state machine for the ambient room-light confirmation routine.
- * - Includes hysteresis so brief shadows or sensor noise do not flicker.
- * - Tracks monitored-only deltas: unmonitored/paused intervals are NEVER counted toward completion
- *   and NEVER trigger a false darkness reset.
- * - Resets confirmed progress to 0 and flags alarm restart if darkness persists past [gracePeriodMs].
- * - Supports explicit manual confirmation fallback when light sensor is absent/unreliable (never labeled sensor-verified).
+ * Lifecycle-safe state machine for the NOVA 25-minute ambient room-light confirmation protocol.
+ *
+ * Key guarantees:
+ * - Hysteresis prevents brief shadows/sensor jitter from flickering brightness state.
+ * - Tracks monitored-only deltas: paused/backgrounded intervals never add false progress.
+ * - On darkness persisting past [gracePeriodMs]: pauses music & progress, preserves
+ *   [confirmedElapsedMs], transitions to [WakeProtocolState.DARKNESS_REMINDER], and triggers
+ *   alarm reminder. When room light returns >= thresholdLux, resumes remaining duration cleanly!
+ * - Supports explicit manual confirmation fallback labeled UNVERIFIED when light sensor is absent.
  */
 class LightConfirmationTracker(
+    private val alarmId: String = "primary",
     private val thresholdLux: Float = 75f,
-    requiredMinutes: Int = 10,
+    requiredMinutes: Int = 25,
     private val gracePeriodMs: Long = 8_000L,
     private val sensorAvailable: Boolean = true
 ) {
@@ -70,10 +79,12 @@ class LightConfirmationTracker(
     private var completed: Boolean = false
     private var darknessResetCount: Int = 0
     private var alarmRetriggeredByDarkness: Boolean = false
+    private var emergencyOverride: Boolean = false
+    private var protocolState: WakeProtocolState = WakeProtocolState.WAITING_FOR_LIGHT_CONFIRMATION
 
     fun onLuxSample(lux: Float, nowMs: Long): LightRoutineSnapshot {
         currentLux = lux.coerceAtLeast(0f)
-        if (completed || manuallyConfirmed) {
+        if (completed || manuallyConfirmed || emergencyOverride) {
             return advanceTick(nowMs)
         }
         isBrightLatched = if (isBrightLatched) {
@@ -95,10 +106,20 @@ class LightConfirmationTracker(
     }
 
     fun confirmManually(nowMs: Long): LightRoutineSnapshot {
+        if (emergencyOverride) return snapshot()
         manuallyConfirmed = true
         darknessAccumMs = 0L
         alarmRetriggeredByDarkness = false
+        protocolState = WakeProtocolState.LIGHT_ROUTINE_ACTIVE
         lastTickMs = nowMs
+        return snapshot()
+    }
+
+    fun markEmergencyOverride(): LightRoutineSnapshot {
+        emergencyOverride = true
+        lastTickMs = null
+        alarmRetriggeredByDarkness = false
+        protocolState = WakeProtocolState.EMERGENCY_OVERRIDE
         return snapshot()
     }
 
@@ -107,6 +128,7 @@ class LightConfirmationTracker(
     }
 
     fun exportState(triggerEpochMs: Long = 0L): LightRoutinePersistedState = LightRoutinePersistedState(
+        alarmId = alarmId,
         triggerEpochMs = triggerEpochMs,
         confirmedElapsedMs = confirmedElapsedMs,
         darknessAccumMs = darknessAccumMs,
@@ -114,7 +136,9 @@ class LightConfirmationTracker(
         manuallyConfirmed = manuallyConfirmed,
         completed = completed,
         darknessResetCount = darknessResetCount,
-        alarmRetriggeredByDarkness = alarmRetriggeredByDarkness
+        alarmRetriggeredByDarkness = alarmRetriggeredByDarkness,
+        protocolState = protocolState,
+        interruptedByReboot = false
     )
 
     fun restoreState(state: LightRoutinePersistedState) {
@@ -125,7 +149,13 @@ class LightConfirmationTracker(
         completed = state.completed || confirmedElapsedMs >= requiredDurationMs
         darknessResetCount = state.darknessResetCount.coerceAtLeast(0)
         alarmRetriggeredByDarkness = state.alarmRetriggeredByDarkness
-        lastTickMs = null // never count time spent while destroyed/backgrounded
+        emergencyOverride = state.protocolState == WakeProtocolState.EMERGENCY_OVERRIDE
+        protocolState = when {
+            completed -> WakeProtocolState.COMPLETED
+            emergencyOverride -> WakeProtocolState.EMERGENCY_OVERRIDE
+            else -> state.protocolState
+        }
+        lastTickMs = null // never count unmonitored interval
     }
 
     private fun advanceTick(nowMs: Long): LightRoutineSnapshot {
@@ -134,13 +164,20 @@ class LightConfirmationTracker(
         val delta = if (prev != null && nowMs > prev) (nowMs - prev).coerceAtMost(5_000L) else 0L
 
         if (completed) {
+            protocolState = WakeProtocolState.COMPLETED
+            return snapshot()
+        }
+        if (emergencyOverride) {
+            protocolState = WakeProtocolState.EMERGENCY_OVERRIDE
             return snapshot()
         }
 
         if (manuallyConfirmed) {
+            protocolState = WakeProtocolState.LIGHT_ROUTINE_ACTIVE
             confirmedElapsedMs = (confirmedElapsedMs + delta).coerceAtMost(requiredDurationMs)
             if (confirmedElapsedMs >= requiredDurationMs) {
                 completed = true
+                protocolState = WakeProtocolState.COMPLETED
             }
             return snapshot()
         }
@@ -148,34 +185,46 @@ class LightConfirmationTracker(
         if (isBrightLatched) {
             darknessAccumMs = 0L
             alarmRetriggeredByDarkness = false
+            protocolState = WakeProtocolState.LIGHT_ROUTINE_ACTIVE
             confirmedElapsedMs = (confirmedElapsedMs + delta).coerceAtMost(requiredDurationMs)
             if (confirmedElapsedMs >= requiredDurationMs) {
                 completed = true
+                protocolState = WakeProtocolState.COMPLETED
             }
         } else {
             if (confirmedElapsedMs > 0L) {
-                darknessAccumMs = (darknessAccumMs + delta).coerceAtMost(gracePeriodMs)
-                if (darknessAccumMs >= gracePeriodMs) {
-                    confirmedElapsedMs = 0L
-                    darknessAccumMs = 0L
-                    darknessResetCount++
-                    alarmRetriggeredByDarkness = true
+                if (!alarmRetriggeredByDarkness) {
+                    darknessAccumMs = (darknessAccumMs + delta).coerceAtMost(gracePeriodMs)
+                    if (darknessAccumMs >= gracePeriodMs) {
+                        // Pause and preserve confirmedElapsedMs so remaining duration resumes when light returns!
+                        darknessAccumMs = 0L
+                        darknessResetCount++
+                        alarmRetriggeredByDarkness = true
+                        protocolState = WakeProtocolState.DARKNESS_REMINDER
+                    } else {
+                        protocolState = WakeProtocolState.LIGHT_TOO_LOW_GRACE
+                    }
+                } else {
+                    protocolState = WakeProtocolState.DARKNESS_REMINDER
                 }
             } else {
                 darknessAccumMs = 0L
+                protocolState = WakeProtocolState.WAITING_FOR_LIGHT_CONFIRMATION
             }
         }
         return snapshot()
     }
 
     fun snapshot(): LightRoutineSnapshot {
-        val inGrace = darknessAccumMs > 0L && confirmedElapsedMs > 0L && !completed && !manuallyConfirmed && !isBrightLatched
+        val inGrace = protocolState == WakeProtocolState.LIGHT_TOO_LOW_GRACE &&
+            !completed && !manuallyConfirmed && !isBrightLatched
         val graceRem = if (inGrace) {
             ((gracePeriodMs - darknessAccumMs).coerceAtLeast(0L) / 1000L).toInt()
         } else {
             0
         }
         return LightRoutineSnapshot(
+            alarmId = alarmId,
             currentLux = currentLux,
             thresholdLux = thresholdLux,
             sensorAvailable = sensorAvailable,
@@ -187,7 +236,8 @@ class LightConfirmationTracker(
             manuallyConfirmed = manuallyConfirmed,
             completed = completed,
             darknessResetCount = darknessResetCount,
-            alarmRetriggeredByDarkness = alarmRetriggeredByDarkness
+            alarmRetriggeredByDarkness = alarmRetriggeredByDarkness,
+            protocolState = protocolState
         )
     }
 }
@@ -197,6 +247,7 @@ class WakeLightRoutineStore(context: Context) {
 
     fun save(state: LightRoutinePersistedState) {
         val obj = JSONObject().apply {
+            put("alarmId", state.alarmId)
             put("triggerEpochMs", state.triggerEpochMs)
             put("confirmedElapsedMs", state.confirmedElapsedMs)
             put("darknessAccumMs", state.darknessAccumMs)
@@ -205,29 +256,39 @@ class WakeLightRoutineStore(context: Context) {
             put("completed", state.completed)
             put("darknessResetCount", state.darknessResetCount)
             put("alarmRetriggeredByDarkness", state.alarmRetriggeredByDarkness)
+            put("protocolState", state.protocolState.name)
+            put("interruptedByReboot", state.interruptedByReboot)
         }
         prefs.edit().putString("routine_state_json", obj.toString()).apply()
     }
 
-    fun loadForTrigger(triggerEpochMs: Long): LightRoutinePersistedState? {
+    fun loadActive(): LightRoutinePersistedState? {
         val raw = prefs.getString("routine_state_json", null) ?: return null
         return runCatching {
             val obj = JSONObject(raw)
-            val savedTrigger = obj.optLong("triggerEpochMs", 0L)
-            if (triggerEpochMs > 0L && savedTrigger != 0L && savedTrigger != triggerEpochMs) {
-                return null
-            }
             LightRoutinePersistedState(
-                triggerEpochMs = savedTrigger,
+                alarmId = obj.optString("alarmId", "primary"),
+                triggerEpochMs = obj.optLong("triggerEpochMs", 0L),
                 confirmedElapsedMs = obj.optLong("confirmedElapsedMs", 0L),
                 darknessAccumMs = obj.optLong("darknessAccumMs", 0L),
                 isBrightLatched = obj.optBoolean("isBrightLatched", false),
                 manuallyConfirmed = obj.optBoolean("manuallyConfirmed", false),
                 completed = obj.optBoolean("completed", false),
                 darknessResetCount = obj.optInt("darknessResetCount", 0),
-                alarmRetriggeredByDarkness = obj.optBoolean("alarmRetriggeredByDarkness", false)
+                alarmRetriggeredByDarkness = obj.optBoolean("alarmRetriggeredByDarkness", false),
+                protocolState = WakeProtocolState.fromWire(obj.optString("protocolState")),
+                interruptedByReboot = obj.optBoolean("interruptedByReboot", false)
             )
         }.getOrNull()
+    }
+
+    fun loadForTrigger(triggerEpochMs: Long, alarmId: String? = null): LightRoutinePersistedState? {
+        val active = loadActive() ?: return null
+        if (!alarmId.isNullOrBlank() && active.alarmId != alarmId) return null
+        if (triggerEpochMs > 0L && active.triggerEpochMs != 0L && active.triggerEpochMs != triggerEpochMs) {
+            return null
+        }
+        return active
     }
 
     fun clear() {

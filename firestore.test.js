@@ -509,7 +509,40 @@ test("Wake alarms: owner CRUD, range validation, and cross-user isolation", asyn
     })
   );
 
-  // Out-of-bounds volume (> 70%) and invalid repeat day rejected
+  // Multi-alarm with Part 4.2 device audio metadata & 25m light routine succeeds
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("wakeAlarms").doc("alarm_afternoon").set({
+      ...validAlarm,
+      alarmId: "alarm_afternoon",
+      hour: 15,
+      minute: 30,
+      label: "Afternoon Revision",
+      lightRoutineMinutes: 25,
+      alarmSoundUri: "content://media/external/audio/media/42",
+      alarmSoundName: "gentle_bell.mp3",
+      alarmVolumePercent: 60,
+      studyMusicUri: "content://media/external/audio/media/99",
+      studyMusicName: "rain_lofi.mp3",
+    })
+  );
+
+  // Oversized alarmSoundUri (> 512 chars) and out-of-range alarmVolumePercent (> 80) rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("wakeAlarms").doc("bad_uri").set({
+      ...validAlarm,
+      alarmId: "bad_uri",
+      alarmSoundUri: "content://bad/" + "a".repeat(520),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("wakeAlarms").doc("bad_alarm_vol").set({
+      ...validAlarm,
+      alarmId: "bad_alarm_vol",
+      alarmVolumePercent: 95,
+    })
+  );
+
+  // Out-of-bounds music volume (> 70%) and invalid repeat day rejected
   await assertFails(
     aliceDb.collection("users").doc(ALICE_UID).collection("wakeAlarms").doc("bad_vol").set({
       ...validAlarm,
@@ -525,13 +558,16 @@ test("Wake alarms: owner CRUD, range validation, and cross-user isolation", asyn
     })
   );
 
-  // Cross-user isolation
+  // Cross-user isolation & delete by owner
   await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("wakeAlarms").get());
   await assertFails(
     bobDb.collection("users").doc(ALICE_UID).collection("wakeAlarms").doc("primary").update({
       enabled: false,
       updatedAt: new Date(Date.now() - 200),
     })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("wakeAlarms").doc("alarm_afternoon").delete()
   );
 });
 

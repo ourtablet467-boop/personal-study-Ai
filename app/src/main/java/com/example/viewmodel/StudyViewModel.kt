@@ -432,6 +432,10 @@ class StudyViewModel(
             initialValue = emptyList()
         )
 
+    private val _fallbackWakeAlarms = MutableStateFlow(listOf(WakeAlarmConfig()))
+    val wakeAlarmsState: StateFlow<List<WakeAlarmConfig>> =
+        wakeAlarmStore?.alarmsFlow ?: _fallbackWakeAlarms.asStateFlow()
+
     private val _fallbackWakeAlarm = MutableStateFlow(WakeAlarmConfig())
     val wakeAlarmState: StateFlow<WakeAlarmConfig> = wakeAlarmStore?.configFlow ?: _fallbackWakeAlarm.asStateFlow()
 
@@ -2364,14 +2368,72 @@ class StudyViewModel(
         }
     }
 
-    // --- PART 2 Wake-Up Alarm Settings, Lifecycle Sync & Cached AI Messages ---
+    // --- PART 4.2 Multi-Alarm Management, Lifecycle Sync & Cached AI Messages ---
 
     fun syncWakeAlarmOnResume(context: Context) {
         val store = wakeAlarmStore ?: return
-        val current = store.reloadFromPrefs()
-        val isPrimaryOwner = current.primaryDeviceId.isBlank() || current.primaryDeviceId == deviceId
-        if (current.enabled && isPrimaryOwner) {
-            WakeAlarmScheduler.syncAndPersist(context, store, current)
+        val all = store.reloadFromStorage()
+        if (all.any { it.enabled && (it.primaryDeviceId.isBlank() || it.primaryDeviceId == deviceId) }) {
+            WakeAlarmScheduler.syncAllAlarms(context, store)
+        }
+    }
+
+    fun saveWakeAlarm(
+        context: Context,
+        config: WakeAlarmConfig,
+        showSavedBanner: Boolean = true
+    ) {
+        val store = wakeAlarmStore
+        val updated = config.copy(primaryDeviceId = deviceId)
+        if (store != null) {
+            val saved = store.saveAlarmSync(updated)
+            val res = WakeAlarmScheduler.syncAndPersist(context, store, saved)
+            if (showSavedBanner) {
+                _actionBanner.value = when {
+                    !saved.enabled -> "Alarm '${saved.label}' turned off."
+                    res.exactUsed -> "Exact alarm '${saved.label}' set for ${saved.formattedTime()}."
+                    else -> "Alarm '${saved.label}' scheduled (grant Exact Alarm access for precise timing)."
+                }
+            }
+            val db = wakeAlarmDb
+            if (db != null) {
+                val persisted = store.getAlarm(saved.alarmId) ?: saved
+                viewModelScope.launch(Dispatchers.IO) {
+                    store.syncToFirestore(db, persisted)
+                }
+            }
+        } else {
+            val existing = _fallbackWakeAlarms.value.filterNot { it.alarmId == updated.alarmId }
+            val nextList = (existing + updated).sortedBy { it.hour * 60 + it.minute }
+            _fallbackWakeAlarms.value = nextList
+            _fallbackWakeAlarm.value = nextList.firstOrNull { it.enabled } ?: nextList.firstOrNull() ?: WakeAlarmConfig()
+        }
+    }
+
+    fun toggleWakeAlarm(context: Context, alarmId: String, enabled: Boolean) {
+        val store = wakeAlarmStore
+        val current = store?.getAlarm(alarmId)
+            ?: _fallbackWakeAlarms.value.firstOrNull { it.alarmId == alarmId }
+            ?: return
+        saveWakeAlarm(context, current.copy(enabled = enabled), showSavedBanner = true)
+    }
+
+    fun deleteWakeAlarm(context: Context, alarmId: String) {
+        WakeAlarmScheduler.cancelAlarm(context, alarmId)
+        val store = wakeAlarmStore
+        if (store != null) {
+            store.deleteAlarmSync(alarmId)
+            _actionBanner.value = "Alarm deleted."
+            val db = wakeAlarmDb
+            if (db != null) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    store.deleteFromFirestore(db, alarmId)
+                }
+            }
+        } else {
+            val nextList = _fallbackWakeAlarms.value.filterNot { it.alarmId == alarmId }
+            _fallbackWakeAlarms.value = nextList
+            _fallbackWakeAlarm.value = nextList.firstOrNull { it.enabled } ?: nextList.firstOrNull() ?: WakeAlarmConfig()
         }
     }
 
@@ -2382,51 +2444,46 @@ class StudyViewModel(
     ) {
         val store = wakeAlarmStore
         val current = store?.loadSync() ?: _fallbackWakeAlarm.value
-        val updated = transform(current).copy(primaryDeviceId = deviceId)
-        if (store != null) {
-            store.saveSync(updated)
-            val res = WakeAlarmScheduler.syncAndPersist(context, store, updated)
-            if (showSavedBanner) {
-                _actionBanner.value = when {
-                    !updated.enabled -> "Wake alarm disabled."
-                    res.exactUsed -> "Exact wake alarm scheduled for ${updated.formattedTime()}."
-                    else -> "Inexact wake alarm scheduled (grant Exact Alarm access for precise timing)."
-                }
-            }
-            val db = wakeAlarmDb
-            if (db != null) {
-                viewModelScope.launch(Dispatchers.IO) {
-                    store.syncToFirestore(db, store.loadSync())
-                }
-            }
-        } else {
-            _fallbackWakeAlarm.value = updated
-        }
+        saveWakeAlarm(context, transform(current), showSavedBanner = showSavedBanner)
     }
 
-    fun toggleFavoriteWakeMessage(messageId: String) {
+    fun toggleFavoriteWakeMessage(alarmId: String, messageId: String) {
         val store = wakeAlarmStore ?: return
-        val current = store.loadSync()
+        val current = store.getAlarm(alarmId) ?: store.loadSync(alarmId)
         val nextFavs = if (messageId in current.favoriteMessageIds) {
             current.favoriteMessageIds - messageId
         } else {
             current.favoriteMessageIds + messageId
         }
-        store.saveSync(current.copy(favoriteMessageIds = nextFavs))
+        store.saveAlarmSync(current.copy(favoriteMessageIds = nextFavs))
+    }
+
+    fun toggleFavoriteWakeMessage(messageId: String) {
+        val store = wakeAlarmStore ?: return
+        toggleFavoriteWakeMessage(store.loadSync().alarmId, messageId)
+    }
+
+    fun removeCachedAiWakeMessage(alarmId: String, messageText: String) {
+        val store = wakeAlarmStore ?: return
+        val current = store.getAlarm(alarmId) ?: store.loadSync(alarmId)
+        val nextList = current.cachedAiMessages.filterNot { it == messageText }
+        store.saveAlarmSync(current.copy(cachedAiMessages = nextList))
     }
 
     fun removeCachedAiWakeMessage(messageText: String) {
         val store = wakeAlarmStore ?: return
-        val current = store.loadSync()
-        val nextList = current.cachedAiMessages.filterNot { it == messageText }
-        store.saveSync(current.copy(cachedAiMessages = nextList))
+        removeCachedAiWakeMessage(store.loadSync().alarmId, messageText)
     }
 
-    fun generateAiWakeMessage(data: StudyDashboardData) {
+    fun generateAiWakeMessage(data: StudyDashboardData, alarmId: String? = null) {
         val store = wakeAlarmStore ?: return
         if (_wakeAlarmAiGenerating.value) return
         viewModelScope.launch {
-            val current = store.loadSync()
+            val current = if (!alarmId.isNullOrBlank()) {
+                store.getAlarm(alarmId) ?: store.loadSync(alarmId)
+            } else {
+                store.loadSync()
+            }
             val guard = aiGuard
             val dailyCap = data.profile.aiDailyCallLimit.toInt().coerceIn(5, 60)
             val guardCheck = guard?.checkAllowed(
@@ -2451,11 +2508,11 @@ class StudyViewModel(
                     if (guard != null) {
                         _aiGuardSnapshot.value = guard.snapshot(dailyCap)
                     }
-                    val latest = store.loadSync()
+                    val latest = store.getAlarm(current.alarmId) ?: store.loadSync(current.alarmId)
                     val merged = (listOf(generated) + latest.cachedAiMessages)
                         .distinct()
                         .take(12)
-                    store.saveSync(latest.copy(cachedAiMessages = merged))
+                    store.saveAlarmSync(latest.copy(cachedAiMessages = merged))
                     _actionBanner.value = "Generated and cached wake message locally."
                 } else {
                     _actionBanner.value = "Could not generate message; try again."

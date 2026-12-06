@@ -308,10 +308,23 @@ export interface WakeAlarmSummary {
   lightRoutineEnabled: boolean;
   lightThresholdLux: number;
   lightRoutineMinutes: number;
+  alarmSoundName: string;
+  alarmVolumePercent: number;
   musicEnabled: boolean;
   musicTrack: string;
+  studyMusicName: string;
+  musicVolumePercent: number;
   primaryDeviceId: string;
   customMessage: string;
+}
+
+export function sortWakeAlarms(list: WakeAlarmSummary[]): WakeAlarmSummary[] {
+  return [...list].sort((a, b) => {
+    if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
+    if (a.hour !== b.hour) return a.hour - b.hour;
+    if (a.minute !== b.minute) return a.minute - b.minute;
+    return a.alarmId.localeCompare(b.alarmId);
+  });
 }
 
 export interface OfflinePendingFocusRecord {

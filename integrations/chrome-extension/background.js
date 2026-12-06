@@ -362,6 +362,7 @@ async function syncAllToFirestore() {
   }
   const bridgeResult = await syncWindowsNativeBridge({
     sendNative: sendNativeMessagePromise,
+    currentUserId: refreshedCfg.userId,
     uploadWindowsDevice: async (winDev) => {
       if (!winDev?.deviceId) return false;
       return patchFirestoreDoc(
@@ -494,6 +495,11 @@ async function signInWithGoogleOAuth() {
     tokenExpiresAtMs: expiresAtMs,
     activeTracking: null
   });
+  await sendNativeMessagePromise({
+    type: "SET_ACTIVE_USER",
+    requestId: `signin_${Date.now()}`,
+    userId: fb.localId
+  }).catch(() => undefined);
   await syncAllToFirestore();
   return { ok: true, userId: fb.localId, email: fb.email };
 }
@@ -501,6 +507,11 @@ async function signInWithGoogleOAuth() {
 async function handleSignOut() {
   await flushCurrentSegment();
   await clearAuthSession();
+  await sendNativeMessagePromise({
+    type: "SET_ACTIVE_USER",
+    requestId: `signout_${Date.now()}`,
+    userId: ""
+  }).catch(() => undefined);
   await applyDeclarativeShieldRules();
   return { ok: true };
 }

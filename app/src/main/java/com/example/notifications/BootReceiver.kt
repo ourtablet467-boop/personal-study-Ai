@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import com.example.alarm.WakeAlarmConfigStore
 import com.example.alarm.WakeAlarmScheduler
+import com.example.alarm.WakeLightRoutineStore
+import com.example.alarm.WakeProtocolState
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
@@ -22,8 +24,17 @@ class BootReceiver : BroadcastReceiver() {
             manager.syncWorkSchedule(cfg.remindersEnabled)
 
             val alarmStore = WakeAlarmConfigStore(context)
-            val alarmCfg = alarmStore.loadSync()
-            WakeAlarmScheduler.syncAndPersist(context, alarmStore, alarmCfg)
+            WakeAlarmScheduler.syncAllAlarms(context, alarmStore)
+
+            // If a wake routine was interrupted mid-countdown by reboot, keep progress safe without falsely advancing time.
+            val routineStore = WakeLightRoutineStore(context)
+            val active = routineStore.loadActive()
+            if (active != null &&
+                !active.completed &&
+                active.protocolState != WakeProtocolState.EMERGENCY_OVERRIDE
+            ) {
+                routineStore.save(active.copy(interruptedByReboot = true))
+            }
         }
     }
 }

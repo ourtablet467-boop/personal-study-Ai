@@ -45,10 +45,15 @@ async function render() {
     });
   }
 
+  const extIdEl = document.getElementById("extIdBox");
+  if (extIdEl && chrome?.runtime?.id) {
+    extIdEl.textContent = chrome.runtime.id;
+  }
+
   const bridge = cfg.lastNativeBridgeStatus;
   if (bridge?.connected) {
     document.getElementById("bridgeDetail").textContent =
-      `Connected to Windows agent v${bridge.agentVersion || "1.0"} (device: ${bridge.windowsDeviceId || "win"}, queue remaining: ${bridge.queueDepth ?? 0}).`;
+      `Connected to Windows agent v${bridge.agentVersion || "1.2.0"} (device: ${bridge.windowsDeviceId || "win"}, queue remaining: ${bridge.queueDepth ?? 0}, last relay acked: ${bridge.acked ?? 0}).`;
   }
 }
 

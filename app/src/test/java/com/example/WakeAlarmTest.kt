@@ -4,6 +4,7 @@ import android.app.AlarmManager
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -18,11 +19,14 @@ import com.example.alarm.WakeAlarmScreen
 import com.example.alarm.WakeAudioPhase
 import com.example.alarm.WakeLightRoutineStore
 import com.example.alarm.WakeMessageStyle
+import com.example.alarm.WakeProtocolState
 import com.example.model.AppLanguage
 import com.example.model.DayOfWeekKey
+import com.example.ui.screens.WakeAlarmSettingsCard
 import com.example.ui.theme.SproutTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -70,42 +74,66 @@ class WakeAlarmTest {
     }
 
     @Test
-    fun `scheduler reports exact status honestly based on permission and cancels when disabled`() {
+    fun `multi-alarm scheduling keeps independent PendingIntents without collision`() {
         val context = RuntimeEnvironment.getApplication()
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val shadowAm = Shadows.shadowOf(am)
 
-        val enabledCfg = WakeAlarmConfig(enabled = true, hour = 5, minute = 45)
-        val result = WakeAlarmScheduler.syncSchedule(context, enabledCfg)
-        assertTrue(result.scheduled)
-        assertEquals(WakeAlarmScheduler.canScheduleExactAlarms(context), result.exactUsed)
-        assertTrue(result.triggerAtEpochMs > System.currentTimeMillis())
+        val dawnAlarm = WakeAlarmConfig(
+            alarmId = "alarm_dawn",
+            enabled = true,
+            hour = 5,
+            minute = 30,
+            label = "Dawn Study"
+        )
+        val afternoonAlarm = WakeAlarmConfig(
+            alarmId = "alarm_afternoon",
+            enabled = true,
+            hour = 15,
+            minute = 0,
+            label = "Afternoon Prep"
+        )
+        assertNotEquals(
+            WakeAlarmScheduler.requestCodeForPrimary(dawnAlarm.alarmId),
+            WakeAlarmScheduler.requestCodeForPrimary(afternoonAlarm.alarmId)
+        )
 
-        val disabledCfg = enabledCfg.copy(enabled = false)
-        val offResult = WakeAlarmScheduler.syncSchedule(context, disabledCfg)
-        assertFalse(offResult.scheduled)
-        assertFalse(offResult.exactUsed)
-        assertEquals(0L, offResult.triggerAtEpochMs)
+        val r1 = WakeAlarmScheduler.syncAlarm(context, dawnAlarm)
+        val r2 = WakeAlarmScheduler.syncAlarm(context, afternoonAlarm)
+        assertTrue(r1.scheduled)
+        assertTrue(r2.scheduled)
+        assertEquals(2, shadowAm.scheduledAlarms.size)
+
+        // Turning off one alarm keeps the second alarm scheduled
+        WakeAlarmScheduler.syncAlarm(context, dawnAlarm.copy(enabled = false))
+        assertEquals(1, shadowAm.scheduledAlarms.size)
+
+        WakeAlarmScheduler.cancelAlarm(context, afternoonAlarm.alarmId)
         assertEquals(0, shadowAm.scheduledAlarms.size)
     }
 
     @Test
-    fun `light routine completes continuously and handles darkness reset and pause without false time`() {
+    fun `25-minute default light routine pauses on darkness and resumes remaining time without reset`() {
+        // Default lightRoutineMinutes must be 25 minutes
+        assertEquals(25, WakeAlarmConfig().lightRoutineMinutes)
+
         val tracker = LightConfirmationTracker(
+            alarmId = "alarm_dawn",
             thresholdLux = 75f,
-            requiredMinutes = 1, // 60s for deterministic fast step testing
+            requiredMinutes = 1, // 60s for deterministic test steps
             gracePeriodMs = 8_000L,
             sensorAvailable = true
         )
         var now = 1_000_000L
         tracker.onMonitoringResumed(now)
 
-        // Bright room sampled -> advances cleanly per 2s steps
+        // Bright room sampled -> advances cleanly per 2s steps (20s accumulated)
         repeat(10) {
             now += 2_000L
             tracker.onLuxSample(120f, now)
         }
         assertEquals(20_000L, tracker.snapshot().confirmedElapsedMs)
+        assertEquals(WakeProtocolState.LIGHT_ROUTINE_ACTIVE, tracker.snapshot().protocolState)
         assertTrue(tracker.snapshot().isLightBrightEnough)
 
         // Hysteresis keeps latched bright at 60 lx (>= 75 * 0.72 = 54 lx)
@@ -114,28 +142,46 @@ class WakeAlarmTest {
         assertEquals(22_000L, tracker.snapshot().confirmedElapsedMs)
         assertTrue(tracker.snapshot().isLightBrightEnough)
 
-        // Pause monitoring for 5 minutes (unmonitored time must NEVER add progress or trigger darkness reset)
+        // Pause monitoring for 5 minutes (unmonitored time must NEVER add progress or trigger darkness reminder)
         tracker.onMonitoringPaused()
         now += 300_000L
         tracker.onMonitoringResumed(now)
         assertEquals(22_000L, tracker.snapshot().confirmedElapsedMs)
         assertFalse(tracker.snapshot().alarmRetriggeredByDarkness)
 
-        // Room turns dark (< 54 lx) for 9s (> 8s grace) -> resets progress & flags alarm restart
+        // Room turns dark (< 54 lx): grace window first, then DARKNESS_REMINDER while PRESERVING 22,000ms!
         tracker.onLuxSample(5f, now + 1_000L)
-        assertTrue(tracker.snapshot().isInGraceWindow || !tracker.snapshot().isLightBrightEnough)
+        assertTrue(tracker.snapshot().isInGraceWindow)
+        assertEquals(WakeProtocolState.LIGHT_TOO_LOW_GRACE, tracker.snapshot().protocolState)
+
         tracker.onLuxSample(5f, now + 5_000L)
         assertTrue(tracker.snapshot().isInGraceWindow)
+
         val afterDark = tracker.onLuxSample(5f, now + 9_500L)
-        assertEquals(0L, afterDark.confirmedElapsedMs)
+        assertEquals(22_000L, afterDark.confirmedElapsedMs) // Preserved, NOT reset to 0!
         assertEquals(1, afterDark.darknessResetCount)
         assertTrue(afterDark.alarmRetriggeredByDarkness)
+        assertEquals(WakeProtocolState.DARKNESS_REMINDER, afterDark.protocolState)
 
-        // Save & restore state across recreation
+        // Light returns -> exits DARKNESS_REMINDER and resumes remaining 38s cleanly
+        var tResume = now + 12_000L
+        val resumed = tracker.onLuxSample(110f, tResume)
+        assertFalse(resumed.alarmRetriggeredByDarkness)
+        assertEquals(WakeProtocolState.LIGHT_ROUTINE_ACTIVE, resumed.protocolState)
+        assertEquals(24_500L, resumed.confirmedElapsedMs)
+
+        // Save & restore state across recreation and finish remaining time
         val exported = tracker.exportState(triggerEpochMs = 555L)
-        val restoredTracker = LightConfirmationTracker(thresholdLux = 75f, requiredMinutes = 1, gracePeriodMs = 8_000L, sensorAvailable = true)
+        val restoredTracker = LightConfirmationTracker(
+            alarmId = "alarm_dawn",
+            thresholdLux = 75f,
+            requiredMinutes = 1,
+            gracePeriodMs = 8_000L,
+            sensorAvailable = true
+        )
         restoredTracker.restoreState(
             LightRoutinePersistedState(
+                alarmId = "alarm_dawn",
                 triggerEpochMs = exported.triggerEpochMs,
                 confirmedElapsedMs = 50_000L,
                 isBrightLatched = true
@@ -148,6 +194,7 @@ class WakeAlarmTest {
             restoredTracker.onLuxSample(95f, t2)
         }
         assertTrue(restoredTracker.snapshot().completed)
+        assertEquals(WakeProtocolState.COMPLETED, restoredTracker.snapshot().protocolState)
         assertEquals(60_000L, restoredTracker.snapshot().confirmedElapsedMs)
     }
 
@@ -174,51 +221,91 @@ class WakeAlarmTest {
     }
 
     @Test
-    fun `config store and routine store persist roundtrip and favorite rotation resolves offline`() {
+    fun `multi-alarm store persists CRUD, per-alarm snoozes, and migrates legacy SharedPreferences`() {
         val context = RuntimeEnvironment.getApplication()
         val store = WakeAlarmConfigStore(context)
         val routineStore = WakeLightRoutineStore(context)
 
-        val cfg = WakeAlarmConfig(
+        val dawn = WakeAlarmConfig(
+            alarmId = "primary",
             enabled = true,
             hour = 5,
             minute = 30,
             label = "HSC Dawn Prep",
             style = WakeMessageStyle.FIRM,
             language = AppLanguage.EN,
+            lightRoutineMinutes = 25,
+            alarmSoundUri = "content://media/external/audio/123",
+            alarmSoundName = "Gentle Bell.mp3",
+            alarmVolumePercent = 60,
+            studyMusicUri = "content://media/external/audio/456",
+            studyMusicName = "Rain Focus.mp3",
+            musicVolumePercent = 30,
             favoriteMessageIds = setOf("en_firm_1", "en_firm_2"),
             cachedAiMessages = listOf("Own the quiet dawn for Physics!"),
             rotationIndex = 1,
             exactScheduleUsed = true
         )
-        store.saveSync(cfg)
-        val loaded = store.loadSync()
-        assertEquals(cfg.hour, loaded.hour)
-        assertEquals(cfg.minute, loaded.minute)
-        assertEquals(cfg.label, loaded.label)
-        assertEquals(cfg.favoriteMessageIds, loaded.favoriteMessageIds)
-        assertEquals(cfg.cachedAiMessages, loaded.cachedAiMessages)
-        assertTrue(loaded.exactScheduleUsed)
+        val evening = WakeAlarmConfig(
+            alarmId = "alarm_eve",
+            enabled = true,
+            hour = 18,
+            minute = 45,
+            label = "Evening Revision",
+            lightRoutineMinutes = 15
+        )
+        store.saveAlarmSync(dawn)
+        store.saveAlarmSync(evening)
 
-        val msg = WakeAlarmMessages.resolveAlarmMessageOffline(loaded)
+        val loadedAll = store.loadAllSync()
+        assertTrue(loadedAll.size >= 2)
+        val loadedDawn = store.getAlarm("primary")!!
+        assertEquals(dawn.hour, loadedDawn.hour)
+        assertEquals(dawn.alarmSoundName, loadedDawn.alarmSoundName)
+        assertEquals(dawn.studyMusicName, loadedDawn.studyMusicName)
+        assertEquals(25, loadedDawn.lightRoutineMinutes)
+        assertEquals("Evening Revision", store.getAlarm("alarm_eve")?.label)
+
+        store.setSnoozeCount("alarm_eve", 2)
+        assertEquals(2, store.getSnoozeCount("alarm_eve"))
+        assertEquals(0, store.getSnoozeCount("primary"))
+
+        val msg = WakeAlarmMessages.resolveAlarmMessageOffline(loadedDawn)
         assertEquals("en_firm_2", msg.id)
 
-        routineStore.save(LightRoutinePersistedState(triggerEpochMs = 999L, confirmedElapsedMs = 45_000L))
-        assertEquals(45_000L, routineStore.loadForTrigger(999L)?.confirmedElapsedMs)
+        store.deleteAlarmSync("alarm_eve")
+        assertEquals(null, store.getAlarm("alarm_eve"))
+
+        routineStore.save(
+            LightRoutinePersistedState(
+                alarmId = "primary",
+                triggerEpochMs = 999L,
+                confirmedElapsedMs = 45_000L,
+                protocolState = WakeProtocolState.DARKNESS_REMINDER
+            )
+        )
+        val loadedRoutine = routineStore.loadForTrigger(999L, "primary")
+        assertEquals(45_000L, loadedRoutine?.confirmedElapsedMs)
+        assertEquals(WakeProtocolState.DARKNESS_REMINDER, loadedRoutine?.protocolState)
         routineStore.clear()
         assertEquals(null, routineStore.loadForTrigger(999L))
     }
 
     @Test
     @Config(sdk = [36], qualifiers = "w411dp-h920dp")
-    fun `wake alarm screen keeps emergency controls accessible and labels manual mode unverified`() {
+    fun `wake alarm screen has no casual one-tap dismiss and requires deliberate emergency override confirmation`() {
         composeTestRule.mainClock.autoAdvance = false
-        var dismissed = false
-        var disabled = false
+        var overrideCalled = false
+        var disabledCalled = false
         composeTestRule.setContent {
             SproutTheme(darkTheme = true) {
                 WakeAlarmScreen(
-                    config = WakeAlarmConfig(enabled = true, lightRoutineEnabled = true, maxSnoozes = 3),
+                    config = WakeAlarmConfig(
+                        enabled = true,
+                        lightRoutineEnabled = true,
+                        lightRoutineMinutes = 25,
+                        maxSnoozes = 3
+                    ),
                     initialMessage = "Turn on the lamp and get ready.",
                     initialStyleLabel = "Direct",
                     isPreview = false,
@@ -228,8 +315,10 @@ class WakeAlarmTest {
                     hasLightSensor = false,
                     onSilenceToggle = {},
                     onSnooze = {},
-                    onDismiss = { dismissed = true },
-                    onDisableAlarm = { disabled = true },
+                    onEmergencyOverride = { disable ->
+                        overrideCalled = true
+                        if (disable) disabledCalled = true
+                    },
                     onRoutineCompleted = {},
                     onOpenNovaApp = {}
                 )
@@ -238,30 +327,74 @@ class WakeAlarmTest {
         composeTestRule.mainClock.advanceTimeBy(150L)
 
         composeTestRule.onNodeWithTag("wake_alarm_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithText("25-Minute Room Light Routine").assertIsDisplayed()
         composeTestRule.onNodeWithText("Manual / Unverified Fallback (No Light Sensor on Device)").assertIsDisplayed()
         composeTestRule.onNodeWithTag("alarm_silence_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("alarm_snooze_button").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("alarm_dismiss_button").assertIsDisplayed().performClick()
+
+        // Casual 1-tap dismiss must NOT exist in live mode
+        assertEquals(0, composeTestRule.onAllNodesWithTag("alarm_dismiss_button").fetchSemanticsNodes().size)
+
+        // Emergency Override opens confirmation dialog rather than stopping immediately
+        composeTestRule.onNodeWithTag("alarm_emergency_override_button").assertIsDisplayed().performClick()
         composeTestRule.mainClock.advanceTimeBy(50L)
-        assertTrue(dismissed)
-        composeTestRule.onNodeWithTag("alarm_disable_button").assertIsDisplayed().performClick()
+        assertFalse(overrideCalled)
+
+        composeTestRule.onNodeWithTag("emergency_override_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("confirm_override_and_disable_button").performClick()
         composeTestRule.mainClock.advanceTimeBy(50L)
-        assertTrue(disabled)
+        assertTrue(overrideCalled)
+        assertTrue(disabledCalled)
     }
 
     @Test
-    fun `audio phase state machine preserves mute on same trigger reentry and restores phase cleanly`() {
+    @Config(sdk = [36], qualifiers = "w411dp-h920dp")
+    fun `multi-alarm settings card lists multiple alarms and opens editor and diagnostics`() {
+        composeTestRule.mainClock.autoAdvance = false
+        val alarms = listOf(
+            WakeAlarmConfig(alarmId = "alarm_1", enabled = true, hour = 5, minute = 30, label = "Dawn Math"),
+            WakeAlarmConfig(alarmId = "alarm_2", enabled = false, hour = 15, minute = 0, label = "Afternoon Physics")
+        )
+        composeTestRule.setContent {
+            SproutTheme(darkTheme = false) {
+                WakeAlarmSettingsCard(
+                    alarms = alarms,
+                    hasNotificationPermission = true,
+                    isGeneratingAiMessage = false,
+                    onSaveAlarm = {},
+                    onToggleAlarm = { _, _ -> },
+                    onDeleteAlarm = {},
+                    onToggleFavoriteMessage = { _, _ -> },
+                    onGenerateAiMessage = {},
+                    onRemoveCachedAiMessage = { _, _ -> }
+                )
+            }
+        }
+        composeTestRule.mainClock.advanceTimeBy(100L)
+
+        composeTestRule.onNodeWithTag("wake_alarm_item_alarm_1").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("wake_alarm_item_alarm_2").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("toggle_wake_diagnostics_button").performClick()
+        composeTestRule.mainClock.advanceTimeBy(50L)
+        composeTestRule.onNodeWithTag("wake_diagnostics_panel").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("add_wake_alarm_button").performClick()
+        composeTestRule.mainClock.advanceTimeBy(50L)
+        composeTestRule.onNodeWithTag("wake_alarm_editor_dialog").assertIsDisplayed()
+    }
+
+    @Test
+    fun `audio phase state machine handles ringing, study music, darkness reminder, resume, and completion`() {
         val sm = WakeAlarmAudioStateMachine()
         val triggerId = 1_765_000_000_000L
 
-        // 1. Alarm triggers -> RINGING (alert ring mode + vibration)
         val triggered = sm.onAlarmTriggered(triggerId, musicEnabled = true, vibrationEnabled = true)
         assertEquals(WakeAudioPhase.RINGING, sm.currentPhase)
         assertTrue(triggered.shouldStartPlayback)
         assertTrue(triggered.isAlertRingMode)
         assertTrue(triggered.allowVibration)
 
-        // 2. User mutes -> stays muted even if Activity recreates / ensures sync on same trigger
         val muted = sm.setMuted(silenced = true, musicEnabled = true, vibrationEnabled = true)
         assertTrue(sm.isMuted)
         assertTrue(muted.shouldStopAll)
@@ -271,20 +404,18 @@ class WakeAlarmTest {
         assertTrue(sm.isMuted)
         assertEquals(WakeAudioPhase.RINGING, sm.currentPhase)
 
-        // 3. Starting light routine transitions to LIGHT_ROUTINE_AMBIENCE while still muted
         val startAmbMuted = sm.onStartLightRoutine(triggerId, musicEnabled = true)
         assertEquals(WakeAudioPhase.LIGHT_ROUTINE_AMBIENCE, sm.currentPhase)
         assertFalse(startAmbMuted.shouldStartPlayback)
         assertTrue(sm.isMuted)
 
-        // 4. Unmuting during light routine restores ambience ONLY (NOT alert ring mode, NO vibration)
         val unmutedAmb = sm.setMuted(silenced = false, musicEnabled = true, vibrationEnabled = true)
         assertFalse(sm.isMuted)
         assertTrue(unmutedAmb.shouldStartPlayback)
         assertFalse(unmutedAmb.isAlertRingMode)
         assertFalse(unmutedAmb.allowVibration)
 
-        // 5. Darkness retrigger enters DARKNESS_REMINDER in alert mode, repeated calls do not restart
+        // Darkness reminder switches back to alert mode (pausing music & ringing alarm)
         val dark = sm.onDarknessRetrigger(triggerId, musicEnabled = true, vibrationEnabled = true)
         assertEquals(WakeAudioPhase.DARKNESS_REMINDER, sm.currentPhase)
         assertTrue(dark.shouldStartPlayback)
@@ -294,19 +425,23 @@ class WakeAlarmTest {
         val darkRepeat = sm.onDarknessRetrigger(triggerId, musicEnabled = true, vibrationEnabled = true)
         assertFalse(darkRepeat.shouldStartPlayback)
 
-        // 6. Routine completion stops everything permanently and moves to COMPLETED
+        // Light returns -> resumes LIGHT_ROUTINE_AMBIENCE study music cleanly!
+        val lightBack = sm.onStartLightRoutine(triggerId, musicEnabled = true)
+        assertEquals(WakeAudioPhase.LIGHT_ROUTINE_AMBIENCE, sm.currentPhase)
+        assertTrue(lightBack.shouldStartPlayback)
+        assertFalse(lightBack.isAlertRingMode)
+        assertFalse(lightBack.allowVibration)
+
+        // Routine completion stops everything permanently and moves to COMPLETED
         val done = sm.onComplete()
         assertEquals(WakeAudioPhase.COMPLETED, sm.currentPhase)
         assertTrue(done.shouldStopAll)
         val unmuteAfterDone = sm.setMuted(silenced = false, musicEnabled = true, vibrationEnabled = true)
         assertFalse(unmuteAfterDone.shouldStartPlayback)
 
-        // 7. Full-screen intent helper runs cleanly on SDK 36
         val context = RuntimeEnvironment.getApplication()
-        // Just verify helper executes and returns a settings intent on API 34+
         val fsIntent = WakeAlarmScheduler.createFullScreenIntentSettingsIntent(context)
         assertTrue(fsIntent != null)
-        // Verify boolean check does not throw
         WakeAlarmScheduler.canUseFullScreenIntent(context)
     }
 }

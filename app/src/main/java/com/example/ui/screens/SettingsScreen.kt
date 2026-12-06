@@ -102,11 +102,15 @@ fun SettingsScreen(
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
     wakeAlarmConfig: WakeAlarmConfig = WakeAlarmConfig(),
+    wakeAlarms: List<WakeAlarmConfig> = listOf(wakeAlarmConfig),
     isWakeAlarmAiGenerating: Boolean = false,
+    onSaveWakeAlarm: (WakeAlarmConfig) -> Unit = {},
+    onToggleWakeAlarm: (alarmId: String, enabled: Boolean) -> Unit = { _, _ -> },
+    onDeleteWakeAlarm: (alarmId: String) -> Unit = {},
     onUpdateWakeAlarm: (showBanner: Boolean, (WakeAlarmConfig) -> WakeAlarmConfig) -> Unit = { _, _ -> },
-    onToggleFavoriteWakeMessage: (String) -> Unit = {},
-    onGenerateAiWakeMessage: () -> Unit = {},
-    onRemoveCachedAiWakeMessage: (String) -> Unit = {}
+    onToggleFavoriteWakeMessage: (alarmId: String, msgId: String) -> Unit = { _, _ -> },
+    onGenerateAiWakeMessage: (alarmId: String) -> Unit = {},
+    onRemoveCachedAiWakeMessage: (alarmId: String, msgText: String) -> Unit = { _, _ -> }
 ) {
     val profile = data.profile
 
@@ -392,12 +396,14 @@ fun SettingsScreen(
                 )
             }
 
-            // Morning Wake-Up & Ambient Light Routine Alarm
+            // Multi-Alarm & 25-Min Ambient Light Wake Protocol
             WakeAlarmSettingsCard(
-                config = wakeAlarmConfig,
+                alarms = wakeAlarms,
                 hasNotificationPermission = platformStatus.hasNotificationPermission,
                 isGeneratingAiMessage = isWakeAlarmAiGenerating,
-                onUpdateConfig = onUpdateWakeAlarm,
+                onSaveAlarm = onSaveWakeAlarm,
+                onToggleAlarm = onToggleWakeAlarm,
+                onDeleteAlarm = onDeleteWakeAlarm,
                 onToggleFavoriteMessage = onToggleFavoriteWakeMessage,
                 onGenerateAiMessage = onGenerateAiWakeMessage,
                 onRemoveCachedAiMessage = onRemoveCachedAiWakeMessage

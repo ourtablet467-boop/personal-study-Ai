@@ -157,7 +157,7 @@ export function App() {
   const [memories, setMemories] = useState<PersonalMemory[]>([]);
   const [academicRecords, setAcademicRecords] = useState<AcademicRecord[]>([]);
   const [pseudoRivals, setPseudoRivals] = useState<PseudoRivalProfile[]>([]);
-  const [wakeAlarm, setWakeAlarm] = useState<WakeAlarmSummary | null>(null);
+  const [wakeAlarms, setWakeAlarms] = useState<WakeAlarmSummary[]>([]);
 
   // Local Focus & Offline state
   const [localFocus, setLocalFocus] = useState<ActiveLocalFocusState | null>(null);
@@ -208,6 +208,7 @@ export function App() {
       setActivityEvents([]);
       setDevices([]);
       setActiveLease(null);
+      setWakeAlarms([]);
       return;
     }
     setOfflineQueue(loadOfflineQueue(user.uid));
@@ -248,7 +249,7 @@ export function App() {
       onMemories: setMemories,
       onAcademicRecords: setAcademicRecords,
       onPseudoRivals: setPseudoRivals,
-      onWakeAlarm: setWakeAlarm,
+      onWakeAlarms: setWakeAlarms,
       onError: (msg) => setFocusBanner(msg)
     });
 
@@ -784,7 +785,7 @@ export function App() {
           localDeviceId={localDeviceId}
           activeLease={activeLease}
           appRules={appRules}
-          wakeAlarm={wakeAlarm}
+          wakeAlarms={wakeAlarms}
           onRenameDevice={(did, name) => renameDeviceDoc(user.uid, did, name)}
           onRevokeDevice={(did) => revokeDeviceDoc(user.uid, did)}
           onRemoveDevice={(did) => removeDeviceDoc(user.uid, did)}

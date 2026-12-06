@@ -305,7 +305,12 @@ service cloud.firestore {
              data.snoozeMinutes is int && data.snoozeMinutes >= 1 && data.snoozeMinutes <= 30 &&
              data.maxSnoozes is int && data.maxSnoozes >= 0 && data.maxSnoozes <= 5 &&
              data.primaryDeviceId is string && data.primaryDeviceId.size() <= 128 &&
-             data.customMessage is string && data.customMessage.size() <= 300;
+             data.customMessage is string && data.customMessage.size() <= 300 &&
+             (!data.keys().hasAny(['alarmSoundUri']) || (data.alarmSoundUri is string && data.alarmSoundUri.size() <= 512)) &&
+             (!data.keys().hasAny(['alarmSoundName']) || (data.alarmSoundName is string && data.alarmSoundName.size() <= 120)) &&
+             (!data.keys().hasAny(['alarmVolumePercent']) || (data.alarmVolumePercent is int && data.alarmVolumePercent >= 5 && data.alarmVolumePercent <= 80)) &&
+             (!data.keys().hasAny(['studyMusicUri']) || (data.studyMusicUri is string && data.studyMusicUri.size() <= 512)) &&
+             (!data.keys().hasAny(['studyMusicName']) || (data.studyMusicName is string && data.studyMusicName.size() <= 120));
     }
 
     match /users/{userId} {
@@ -836,7 +841,8 @@ service cloud.firestore {
                            'label', 'style', 'language', 'vibrationEnabled', 'lightRoutineEnabled',
                            'lightThresholdLux', 'lightRoutineMinutes', 'musicEnabled', 'musicTrack',
                            'musicVolumePercent', 'snoozeMinutes', 'maxSnoozes', 'primaryDeviceId',
-                           'customMessage', 'createdAt', 'updatedAt'
+                           'customMessage', 'alarmSoundUri', 'alarmSoundName', 'alarmVolumePercent',
+                           'studyMusicUri', 'studyMusicName', 'createdAt', 'updatedAt'
                          ]) &&
                          incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
                          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
@@ -854,7 +860,8 @@ service cloud.firestore {
                            'label', 'style', 'language', 'vibrationEnabled', 'lightRoutineEnabled',
                            'lightThresholdLux', 'lightRoutineMinutes', 'musicEnabled', 'musicTrack',
                            'musicVolumePercent', 'snoozeMinutes', 'maxSnoozes', 'primaryDeviceId',
-                           'customMessage', 'updatedAt'
+                           'customMessage', 'alarmSoundUri', 'alarmSoundName', 'alarmVolumePercent',
+                           'studyMusicUri', 'studyMusicName', 'updatedAt'
                          ]);
 
         allow delete: if isOwner(userId) && isValidId(alarmId);

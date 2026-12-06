@@ -44,6 +44,7 @@ import {
   type StudySubject,
   type StudyTopic,
   type UserProfile,
+  sortWakeAlarms,
   type WakeAlarmSummary
 } from './models';
 import { starterSampleRivals } from './pseudoRivalEngine';
@@ -235,7 +236,7 @@ export interface EcosystemSubscriptions {
   onMemories: (m: PersonalMemory[]) => void;
   onAcademicRecords: (r: AcademicRecord[]) => void;
   onPseudoRivals: (r: PseudoRivalProfile[]) => void;
-  onWakeAlarm: (a: WakeAlarmSummary | null) => void;
+  onWakeAlarms: (alarms: WakeAlarmSummary[]) => void;
   onError: (msg: string) => void;
 }
 
@@ -552,32 +553,35 @@ export function subscribeUserEcosystem(userId: string, cb: EcosystemSubscription
 
   unsubs.push(
     onSnapshot(
-      doc(db, 'users', userId, 'wakeAlarms', 'primary'),
+      collection(db, 'users', userId, 'wakeAlarms'),
       (snap) => {
-        if (!snap.exists()) {
-          cb.onWakeAlarm(null);
-          return;
-        }
-        const x = snap.data();
-        cb.onWakeAlarm({
-          alarmId: String(x.alarmId ?? 'primary'),
-          enabled: Boolean(x.enabled ?? false),
-          hour: Number(x.hour ?? 6),
-          minute: Number(x.minute ?? 0),
-          repeatDays: Array.isArray(x.repeatDays) ? (x.repeatDays as DayOfWeekKey[]) : [],
-          label: String(x.label ?? 'Morning Study Routine'),
-          style: String(x.style ?? 'MOTIVATING'),
-          language: x.language === 'BN' ? 'BN' : 'EN',
-          lightRoutineEnabled: Boolean(x.lightRoutineEnabled ?? true),
-          lightThresholdLux: Number(x.lightThresholdLux ?? 75),
-          lightRoutineMinutes: Number(x.lightRoutineMinutes ?? 10),
-          musicEnabled: Boolean(x.musicEnabled ?? true),
-          musicTrack: String(x.musicTrack ?? 'SOFT_PIANO'),
-          primaryDeviceId: String(x.primaryDeviceId ?? ''),
-          customMessage: String(x.customMessage ?? '')
+        const list: WakeAlarmSummary[] = snap.docs.map((d) => {
+          const x = d.data();
+          return {
+            alarmId: String(x.alarmId ?? d.id),
+            enabled: Boolean(x.enabled ?? false),
+            hour: Number(x.hour ?? 6),
+            minute: Number(x.minute ?? 0),
+            repeatDays: Array.isArray(x.repeatDays) ? (x.repeatDays as DayOfWeekKey[]) : [],
+            label: String(x.label ?? 'Morning Study Routine'),
+            style: String(x.style ?? 'MOTIVATING'),
+            language: x.language === 'BN' ? 'BN' : 'EN',
+            lightRoutineEnabled: Boolean(x.lightRoutineEnabled ?? true),
+            lightThresholdLux: Number(x.lightThresholdLux ?? 75),
+            lightRoutineMinutes: Number(x.lightRoutineMinutes ?? 25),
+            alarmSoundName: String(x.alarmSoundName ?? 'Default Soft Chimes'),
+            alarmVolumePercent: Number(x.alarmVolumePercent ?? 45),
+            musicEnabled: Boolean(x.musicEnabled ?? true),
+            musicTrack: String(x.musicTrack ?? 'SOFT_PIANO'),
+            studyMusicName: String(x.studyMusicName ?? ''),
+            musicVolumePercent: Number(x.musicVolumePercent ?? 28),
+            primaryDeviceId: String(x.primaryDeviceId ?? ''),
+            customMessage: String(x.customMessage ?? '')
+          };
         });
+        cb.onWakeAlarms(sortWakeAlarms(list));
       },
-      () => cb.onWakeAlarm(null)
+      () => cb.onWakeAlarms([])
     )
   );
 

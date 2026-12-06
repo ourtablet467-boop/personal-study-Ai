@@ -30,7 +30,7 @@ interface DevicesPageProps {
   localDeviceId: string;
   activeLease: FocusSessionLease | null;
   appRules: AppClassificationRule[];
-  wakeAlarm: WakeAlarmSummary | null;
+  wakeAlarms: WakeAlarmSummary[];
   onRenameDevice: (deviceId: string, newName: string) => Promise<void>;
   onRevokeDevice: (deviceId: string) => Promise<void>;
   onRemoveDevice: (deviceId: string) => Promise<void>;
@@ -63,7 +63,7 @@ export function DevicesPage({
   localDeviceId,
   activeLease,
   appRules,
-  wakeAlarm,
+  wakeAlarms,
   onRenameDevice,
   onRevokeDevice,
   onRemoveDevice,
@@ -252,39 +252,73 @@ export function DevicesPage({
         </div>
       </section>
 
-      {/* Read-Only Android Wake Alarm Status */}
-      <section className="nova-card space-y-2 p-5">
-        <div className="flex items-center justify-between">
+      {/* Read-Only Android Wake Alarms Mirror */}
+      <section className="nova-card space-y-3 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="flex items-center gap-2 text-base font-bold text-white">
             <AlarmClock className="h-4 w-4 text-amber-300" />
-            Morning Wake Alarm (Android Device Only)
+            Wake Alarms &amp; Light Routines ({wakeAlarms.length})
           </h3>
           <span className="rounded-full bg-slate-700 px-2.5 py-0.5 text-[11px] font-semibold text-slate-200">
-            Read-Only Mirror
+            Read-Only Android Mirror
           </span>
         </div>
-        {wakeAlarm ? (
-          <div className="rounded-xl bg-nova-surfaceAlt/70 p-3.5 text-xs">
-            <p className="font-bold text-white">
-              {wakeAlarm.enabled ? 'Enabled' : 'Disabled'} •{' '}
-              {String(wakeAlarm.hour % 12 || 12)}:
-              {String(wakeAlarm.minute).padStart(2, '0')}{' '}
-              {wakeAlarm.hour < 12 ? 'AM' : 'PM'} — {wakeAlarm.label}
-            </p>
-            <p className="mt-1 text-nova-muted">
-              Days: {wakeAlarm.repeatDays.map((d) => DAY_LABELS[d]).join(', ') || 'One-shot'} •
-              Light Routine:{' '}
-              {wakeAlarm.lightRoutineEnabled
-                ? `${wakeAlarm.lightRoutineMinutes}m @ ${wakeAlarm.lightThresholdLux} lux`
-                : 'Off'}{' '}
-              • Scheduled exclusively on Android device{' '}
-              <code>{wakeAlarm.primaryDeviceId || 'primary'}</code>.
-            </p>
+        {wakeAlarms.length > 0 ? (
+          <div className="grid gap-2.5 sm:grid-cols-2">
+            {wakeAlarms.map((alarm) => {
+              const studyAudioLabel =
+                alarm.studyMusicName.trim() || alarm.musicTrack.replace(/_/g, ' ');
+              return (
+                <div
+                  key={alarm.alarmId}
+                  className={`rounded-xl border p-3.5 text-xs ${
+                    alarm.enabled
+                      ? 'border-amber-400/35 bg-nova-surfaceAlt/80'
+                      : 'border-white/5 bg-nova-surfaceAlt/40 opacity-75'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="font-bold text-white">
+                      {String(alarm.hour % 12 || 12)}:
+                      {String(alarm.minute).padStart(2, '0')}{' '}
+                      {alarm.hour < 12 ? 'AM' : 'PM'} — {alarm.label}
+                    </p>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                        alarm.enabled
+                          ? 'bg-emerald-500/20 text-emerald-200'
+                          : 'bg-slate-700 text-slate-300'
+                      }`}
+                    >
+                      {alarm.enabled ? 'Enabled' : 'Disabled'}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-nova-muted">
+                    Days: {alarm.repeatDays.map((d) => DAY_LABELS[d]).join(', ') || 'One-shot'} •{' '}
+                    Light:{' '}
+                    {alarm.lightRoutineEnabled
+                      ? `${alarm.lightRoutineMinutes}m @ ${alarm.lightThresholdLux} lux`
+                      : 'Off'}
+                  </p>
+                  <p className="mt-1 text-nova-muted">
+                    Ringtone: <span className="text-slate-200">{alarm.alarmSoundName}</span> • Study
+                    Audio:{' '}
+                    <span className="text-slate-200">
+                      {alarm.musicEnabled ? studyAudioLabel : 'Muted'}
+                    </span>
+                  </p>
+                  <p className="mt-1 text-[11px] text-nova-muted">
+                    Scheduled exclusively on Android device{' '}
+                    <code>{alarm.primaryDeviceId || 'primary'}</code>.
+                  </p>
+                </div>
+              );
+            })}
           </div>
         ) : (
           <p className="text-xs text-nova-muted">
-            No wake alarm synced yet. Configure your morning routine on NOVA Mobile (Android);
-            desktop/browser clients never schedule wake alarms.
+            No wake alarms synced yet. Configure your alarms &amp; 25-minute wake routines on NOVA
+            Mobile (Android); desktop/browser clients never schedule wake alarms.
           </p>
         )}
       </section>

@@ -5,7 +5,14 @@ import {
   effectiveNonOverlappingSeconds
 } from '../analytics';
 import { detectOfflineOverlap, isLeaseHeldByOtherDevice } from '../focusLease';
-import { tierForXp, type ActivityEvent, type FocusSessionLease, type StudyLog } from '../models';
+import {
+  sortWakeAlarms,
+  tierForXp,
+  type ActivityEvent,
+  type FocusSessionLease,
+  type StudyLog,
+  type WakeAlarmSummary
+} from '../models';
 import {
   buildRivalLiveState,
   calculateFairScore,
@@ -337,5 +344,41 @@ describe('NOVA Desk Cross-Platform Parity', () => {
     ]);
     expect(c8.find((e) => e.id === 'w8_bad')?.durationSeconds).toBe(300);
     expect(c8.find((e) => e.id === 'w8_valid')?.durationSeconds).toBe(300);
+  });
+
+  it('sorts mirrored multi-alarms with enabled alarms first and ascending time', () => {
+    const mkAlarm = (alarmId: string, enabled: boolean, hour: number, minute: number): WakeAlarmSummary => ({
+      alarmId,
+      enabled,
+      hour,
+      minute,
+      repeatDays: ['MON'],
+      label: alarmId,
+      style: 'MOTIVATING',
+      language: 'EN',
+      lightRoutineEnabled: true,
+      lightThresholdLux: 75,
+      lightRoutineMinutes: 25,
+      alarmSoundName: 'Dawn Chime',
+      alarmVolumePercent: 45,
+      musicEnabled: true,
+      musicTrack: 'SOFT_PIANO',
+      studyMusicName: 'lofi.mp3',
+      musicVolumePercent: 28,
+      primaryDeviceId: 'walpad_8g',
+      customMessage: ''
+    });
+
+    const sorted = sortWakeAlarms([
+      mkAlarm('disabled_early', false, 5, 0),
+      mkAlarm('enabled_afternoon', true, 15, 30),
+      mkAlarm('enabled_dawn', true, 5, 45)
+    ]);
+
+    expect(sorted.map((a) => a.alarmId)).toEqual([
+      'enabled_dawn',
+      'enabled_afternoon',
+      'disabled_early'
+    ]);
   });
 });

@@ -7,12 +7,15 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import com.example.MainActivity
 import com.example.model.DayOfWeekKey
 import java.util.Calendar
+import kotlin.math.absoluteValue
 
 data class WakeAlarmScheduleResult(
+    val alarmId: String = "primary",
     val scheduled: Boolean,
     val exactUsed: Boolean,
     val triggerAtEpochMs: Long
@@ -20,14 +23,26 @@ data class WakeAlarmScheduleResult(
 
 object WakeAlarmScheduler {
 
-    private const val REQ_PRIMARY_ALARM = 7401
-    private const val REQ_SNOOZE_ALARM = 7402
+    private const val REQ_BASE_PRIMARY = 10_000
+    private const val REQ_BASE_SNOOZE = 50_000
+    private const val REQ_SHOW_BASE = 30_000
+
     const val ACTION_TRIGGER_ALARM = "com.example.action.NOVA_WAKE_ALARM"
     const val ACTION_DISMISS_ALARM = "com.example.action.NOVA_WAKE_DISMISS"
     const val ACTION_SNOOZE_ALARM = "com.example.action.NOVA_WAKE_SNOOZE"
+    const val EXTRA_ALARM_ID = "extra_alarm_id"
     const val EXTRA_IS_SNOOZE = "extra_is_snooze"
     const val EXTRA_ALARM_LABEL = "extra_alarm_label"
     const val EXTRA_OPEN_ALARM_SETTINGS = "extra_open_alarm_settings"
+
+    fun requestCodeForPrimary(alarmId: String): Int =
+        REQ_BASE_PRIMARY + (alarmId.hashCode().absoluteValue % 19_000)
+
+    fun requestCodeForSnooze(alarmId: String): Int =
+        REQ_BASE_SNOOZE + (alarmId.hashCode().absoluteValue % 19_000)
+
+    fun requestCodeForShow(alarmId: String): Int =
+        REQ_SHOW_BASE + (alarmId.hashCode().absoluteValue % 19_000)
 
     fun canScheduleExactAlarms(context: Context): Boolean {
         val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return false
@@ -64,6 +79,27 @@ object WakeAlarmScheduler {
         }
     }
 
+    fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            pm.isIgnoringBatteryOptimizations(context.packageName)
+        } else {
+            true
+        }
+    }
+
+    fun createBatteryOptimizationSettingsIntent(context: Context): Intent {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        } else {
+            Intent(Settings.ACTION_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+    }
+
     fun computeNextTriggerMillis(
         config: WakeAlarmConfig,
         nowMillis: Long = System.currentTimeMillis()
@@ -95,17 +131,50 @@ object WakeAlarmScheduler {
         return base.timeInMillis
     }
 
-    fun syncSchedule(context: Context, config: WakeAlarmConfig): WakeAlarmScheduleResult {
-        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
-            ?: return WakeAlarmScheduleResult(scheduled = false, exactUsed = false, triggerAtEpochMs = 0L)
+    fun computeNextScheduledSummary(
+        alarms: List<WakeAlarmConfig>,
+        nowMillis: Long = System.currentTimeMillis()
+    ): WakeAlarmConfig? {
+        return alarms
+            .filter { it.enabled }
+            .minByOrNull { cfg ->
+                if (cfg.nextTriggerEpochMs > nowMillis) cfg.nextTriggerEpochMs
+                else computeNextTriggerMillis(cfg, nowMillis)
+            }
+    }
 
-        val pi = alarmPendingIntent(context, REQ_PRIMARY_ALARM, isSnooze = false, label = config.label)
+    fun syncAlarm(context: Context, config: WakeAlarmConfig): WakeAlarmScheduleResult {
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+            ?: return WakeAlarmScheduleResult(
+                alarmId = config.alarmId,
+                scheduled = false,
+                exactUsed = false,
+                triggerAtEpochMs = 0L
+            )
+
+        val pi = alarmPendingIntent(
+            context = context,
+            alarmId = config.alarmId,
+            isSnooze = false,
+            label = config.label
+        )
         am.cancel(pi)
 
         if (!config.enabled) {
-            am.cancel(alarmPendingIntent(context, REQ_SNOOZE_ALARM, isSnooze = true, label = config.label))
-            dismissActiveNotification(context)
-            return WakeAlarmScheduleResult(scheduled = false, exactUsed = false, triggerAtEpochMs = 0L)
+            am.cancel(
+                alarmPendingIntent(
+                    context = context,
+                    alarmId = config.alarmId,
+                    isSnooze = true,
+                    label = config.label
+                )
+            )
+            return WakeAlarmScheduleResult(
+                alarmId = config.alarmId,
+                scheduled = false,
+                exactUsed = false,
+                triggerAtEpochMs = 0L
+            )
         }
 
         val triggerAt = computeNextTriggerMillis(config)
@@ -114,9 +183,10 @@ object WakeAlarmScheduler {
             val exactAttempt = runCatching {
                 val showIntent = PendingIntent.getActivity(
                     context,
-                    7400,
+                    requestCodeForShow(config.alarmId),
                     Intent(context, MainActivity::class.java).apply {
                         putExtra(EXTRA_OPEN_ALARM_SETTINGS, true)
+                        putExtra(EXTRA_ALARM_ID, config.alarmId)
                     },
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
@@ -132,19 +202,23 @@ object WakeAlarmScheduler {
         }
 
         return WakeAlarmScheduleResult(
+            alarmId = config.alarmId,
             scheduled = true,
             exactUsed = exactActuallyUsed,
             triggerAtEpochMs = triggerAt
         )
     }
 
+    fun syncSchedule(context: Context, config: WakeAlarmConfig): WakeAlarmScheduleResult =
+        syncAlarm(context, config)
+
     fun syncAndPersist(
         context: Context,
         store: WakeAlarmConfigStore,
         config: WakeAlarmConfig = store.loadSync()
     ): WakeAlarmScheduleResult {
-        val res = syncSchedule(context, config)
-        store.saveSync(
+        val res = syncAlarm(context, config)
+        store.saveAlarmSync(
             config.copy(
                 nextTriggerEpochMs = if (res.scheduled) res.triggerAtEpochMs else 0L,
                 exactScheduleUsed = res.scheduled && res.exactUsed
@@ -153,10 +227,48 @@ object WakeAlarmScheduler {
         return res
     }
 
-    fun scheduleSnooze(context: Context, snoozeMinutes: Int, label: String): Long {
+    fun syncAllAlarms(
+        context: Context,
+        store: WakeAlarmConfigStore
+    ): List<WakeAlarmScheduleResult> {
+        val alarms = store.loadAllSync()
+        val updated = mutableListOf<WakeAlarmConfig>()
+        val results = mutableListOf<WakeAlarmScheduleResult>()
+        alarms.forEach { cfg ->
+            val res = syncAlarm(context, cfg)
+            results += res
+            updated += cfg.copy(
+                nextTriggerEpochMs = if (res.scheduled) res.triggerAtEpochMs else 0L,
+                exactScheduleUsed = res.scheduled && res.exactUsed
+            )
+        }
+        store.saveAllSync(updated)
+        if (alarms.none { it.enabled }) {
+            dismissActiveNotification(context)
+        }
+        return results
+    }
+
+    fun cancelAlarm(context: Context, alarmId: String) {
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        am.cancel(alarmPendingIntent(context, alarmId = alarmId, isSnooze = false, label = ""))
+        am.cancel(alarmPendingIntent(context, alarmId = alarmId, isSnooze = true, label = ""))
+    }
+
+    fun scheduleSnooze(
+        context: Context,
+        alarmId: String,
+        snoozeMinutes: Int,
+        label: String
+    ): Long {
         val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return 0L
         val triggerAt = System.currentTimeMillis() + snoozeMinutes.coerceIn(1, 30) * 60_000L
-        val pi = alarmPendingIntent(context, REQ_SNOOZE_ALARM, isSnooze = true, label = label)
+        val pi = alarmPendingIntent(
+            context = context,
+            alarmId = alarmId,
+            isSnooze = true,
+            label = label
+        )
         am.cancel(pi)
         if (canScheduleExactAlarms(context)) {
             runCatching {
@@ -170,10 +282,14 @@ object WakeAlarmScheduler {
         return triggerAt
     }
 
+    fun scheduleSnooze(context: Context, snoozeMinutes: Int, label: String): Long =
+        scheduleSnooze(context, "primary", snoozeMinutes, label)
+
     fun cancelAll(context: Context) {
-        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-        am.cancel(alarmPendingIntent(context, REQ_PRIMARY_ALARM, isSnooze = false, label = ""))
-        am.cancel(alarmPendingIntent(context, REQ_SNOOZE_ALARM, isSnooze = true, label = ""))
+        val store = WakeAlarmConfigStore(context)
+        val alarms = store.loadAllSync()
+        val ids = (alarms.map { it.alarmId } + "primary").distinct()
+        ids.forEach { cancelAlarm(context, it) }
         dismissActiveNotification(context)
     }
 
@@ -184,18 +300,22 @@ object WakeAlarmScheduler {
 
     private fun alarmPendingIntent(
         context: Context,
-        requestCode: Int,
+        alarmId: String,
         isSnooze: Boolean,
         label: String
     ): PendingIntent {
+        val schemePath = if (isSnooze) "snooze" else "alarm"
         val intent = Intent(context, WakeAlarmReceiver::class.java).apply {
             action = ACTION_TRIGGER_ALARM
+            data = Uri.parse("nova://$schemePath/$alarmId")
+            putExtra(EXTRA_ALARM_ID, alarmId)
             putExtra(EXTRA_IS_SNOOZE, isSnooze)
             putExtra(EXTRA_ALARM_LABEL, label)
         }
+        val reqCode = if (isSnooze) requestCodeForSnooze(alarmId) else requestCodeForPrimary(alarmId)
         return PendingIntent.getBroadcast(
             context,
-            requestCode,
+            reqCode,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )

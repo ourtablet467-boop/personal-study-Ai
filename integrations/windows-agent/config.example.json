@@ -1,19 +1,18 @@
 {
-  "device_id": "windows_pc_01",
-  "device_name": "Windows Study PC",
-  "firebase_project_id": "YOUR_FIREBASE_PROJECT_ID",
-  "firestore_database_id": "YOUR_FIRESTORE_DATABASE_ID",
-  "user_id": "YOUR_FIREBASE_AUTH_UID",
-  "firebase_id_token": "YOUR_SHORT_LIVED_FIREBASE_ID_TOKEN",
-  "poll_interval_seconds": 5,
-  "sync_interval_seconds": 300,
+  "firebase_project_id": "gen-lang-client-0652941312",
+  "firestore_database_id": "ai-studio-android-personal-85f6b1cb-a57e-4f2d-8df0-0b33709c3b31",
+  "device_id": "windows_elitebook_g6",
+  "device_name": "HP EliteBook G6",
+  "desk_url": "http://localhost:5173",
   "monitoring_enabled": true,
   "focus_shield_active": false,
+  "poll_interval_seconds": 5,
+  "idle_threshold_seconds": 180,
+  "sync_interval_seconds": 180,
   "rules": {
+    "code.exe": "PRODUCTIVE",
     "obsidian.exe": "STUDY",
     "anki.exe": "STUDY",
-    "code.exe": "PRODUCTIVE",
-    "winword.exe": "PRODUCTIVE",
     "steam.exe": "BLOCKED",
     "discord.exe": "DISTRACTION"
   }

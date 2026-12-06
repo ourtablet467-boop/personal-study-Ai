@@ -19,9 +19,6 @@ class WakeAlarmReceiver : BroadcastReceiver() {
     companion object {
         const val CHANNEL_ID = "nova_wake_alarm_channel"
         const val NOTIF_ID = 7901
-        private const val REQ_FULLSCREEN = 7902
-        private const val REQ_DISMISS = 7903
-        private const val REQ_SNOOZE = 7904
 
         fun ensureChannel(context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -54,26 +51,32 @@ class WakeAlarmReceiver : BroadcastReceiver() {
     }
 
     override fun onReceive(context: Context, intent: Intent?) {
-        val action = intent?.action ?: WakeAlarmScheduler.ACTION_TRIGGER_ALARM
-        when (action) {
+        val intentAction = intent?.action ?: WakeAlarmScheduler.ACTION_TRIGGER_ALARM
+        val alarmId = intent?.getStringExtra(WakeAlarmScheduler.EXTRA_ALARM_ID)
+            ?.takeIf { it.isNotBlank() }
+            ?: "primary"
+
+        when (intentAction) {
             WakeAlarmScheduler.ACTION_DISMISS_ALARM -> {
+                WakeRoutineForegroundService.stopService(context)
                 WakeAlarmPlaybackController.stopAll(context)
                 WakeAlarmScheduler.dismissActiveNotification(context)
                 WakeLightRoutineStore(context).clear()
-                WakeAlarmConfigStore(context).setSnoozeCount(0)
+                WakeAlarmConfigStore(context).setSnoozeCount(alarmId, 0)
                 return
             }
 
             WakeAlarmScheduler.ACTION_SNOOZE_ALARM -> {
+                WakeRoutineForegroundService.stopService(context)
                 WakeAlarmPlaybackController.stopAll(context)
                 WakeAlarmScheduler.dismissActiveNotification(context)
                 WakeLightRoutineStore(context).clear()
                 val store = WakeAlarmConfigStore(context)
-                val cfg = store.loadSync()
-                val snoozed = store.getSnoozeCount()
+                val cfg = store.getAlarm(alarmId) ?: store.loadSync(alarmId)
+                val snoozed = store.getSnoozeCount(alarmId)
                 if (snoozed < cfg.maxSnoozes) {
-                    store.setSnoozeCount(snoozed + 1)
-                    WakeAlarmScheduler.scheduleSnooze(context, cfg.snoozeMinutes, cfg.label)
+                    store.setSnoozeCount(alarmId, snoozed + 1)
+                    WakeAlarmScheduler.scheduleSnooze(context, cfg.alarmId, cfg.snoozeMinutes, cfg.label)
                 }
                 return
             }
@@ -86,23 +89,23 @@ class WakeAlarmReceiver : BroadcastReceiver() {
         try {
             val store = WakeAlarmConfigStore(context)
             val isSnooze = intent?.getBooleanExtra(WakeAlarmScheduler.EXTRA_IS_SNOOZE, false) ?: false
-            val current = store.loadSync()
+            val current = store.getAlarm(alarmId) ?: store.loadSync(alarmId)
             if (!isSnooze && !current.enabled) {
-                WakeAlarmScheduler.cancelAll(context)
+                WakeAlarmScheduler.cancelAlarm(context, current.alarmId)
                 return
             }
 
             if (!isSnooze) {
-                store.setSnoozeCount(0)
+                store.setSnoozeCount(current.alarmId, 0)
                 WakeLightRoutineStore(context).clear()
             }
-            val updated = store.advanceRotation()
+            val updated = store.advanceRotation(current.alarmId)
 
             if (!isSnooze) {
                 if (updated.repeatDays.isNotEmpty() && updated.enabled) {
                     WakeAlarmScheduler.syncAndPersist(context, store, updated)
                 } else if (updated.repeatDays.isEmpty()) {
-                    store.saveSync(
+                    store.saveAlarmSync(
                         updated.copy(
                             enabled = false,
                             nextTriggerEpochMs = 0L,
@@ -122,8 +125,21 @@ class WakeAlarmReceiver : BroadcastReceiver() {
             )
 
             ensureChannel(context)
+            WakeRoutineForegroundService.startAlarmForeground(
+                context = context,
+                alarmId = updated.alarmId,
+                triggerEpochMs = triggerEpochMs,
+                messageText = msgItem.text,
+                messageStyle = msgItem.style.label
+            )
 
-            val launchIntent = Intent(context, WakeAlarmActivity::class.java).apply {
+            val launchIntent = WakeAlarmActivity.createLaunchIntent(
+                context = context,
+                alarmId = updated.alarmId,
+                isPreview = false,
+                messageText = msgItem.text,
+                messageStyle = msgItem.style.label
+            ).apply {
                 addFlags(
                     Intent.FLAG_ACTIVITY_NEW_TASK or
                         Intent.FLAG_ACTIVITY_SINGLE_TOP or
@@ -131,25 +147,16 @@ class WakeAlarmReceiver : BroadcastReceiver() {
                 )
                 putExtra(WakeAlarmActivity.EXTRA_TRIGGER_EPOCH_MS, triggerEpochMs)
                 putExtra(WakeAlarmActivity.EXTRA_IS_SNOOZE, isSnooze)
-                putExtra(WakeAlarmActivity.EXTRA_IS_PREVIEW, false)
-                putExtra(WakeAlarmActivity.EXTRA_MESSAGE_TEXT, msgItem.text)
-                putExtra(WakeAlarmActivity.EXTRA_MESSAGE_STYLE, msgItem.style.label)
             }
 
             val fullScreenPi = PendingIntent.getActivity(
                 context,
-                REQ_FULLSCREEN,
+                WakeAlarmScheduler.requestCodeForShow(updated.alarmId),
                 launchIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
-            val dismissPi = PendingIntent.getBroadcast(
-                context,
-                REQ_DISMISS,
-                Intent(context, WakeAlarmReceiver::class.java).setAction(WakeAlarmScheduler.ACTION_DISMISS_ALARM),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-
+            // Notification deliberately omits a 1-tap Dismiss button; user opens routine or uses limited Snooze.
             val builder = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setContentTitle("NOVA Wake Routine • ${updated.label}")
@@ -161,14 +168,17 @@ class WakeAlarmReceiver : BroadcastReceiver() {
                 .setAutoCancel(false)
                 .setFullScreenIntent(fullScreenPi, true)
                 .setContentIntent(fullScreenPi)
-                .addAction(0, "Dismiss", dismissPi)
+                .addAction(0, "Open Wake Routine", fullScreenPi)
 
-            val snoozeCount = store.getSnoozeCount()
+            val snoozeCount = store.getSnoozeCount(updated.alarmId)
             if (snoozeCount < updated.maxSnoozes) {
                 val snoozePi = PendingIntent.getBroadcast(
                     context,
-                    REQ_SNOOZE,
-                    Intent(context, WakeAlarmReceiver::class.java).setAction(WakeAlarmScheduler.ACTION_SNOOZE_ALARM),
+                    WakeAlarmScheduler.requestCodeForSnooze(updated.alarmId),
+                    Intent(context, WakeAlarmReceiver::class.java).apply {
+                        action = WakeAlarmScheduler.ACTION_SNOOZE_ALARM
+                        putExtra(WakeAlarmScheduler.EXTRA_ALARM_ID, updated.alarmId)
+                    },
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
                 builder.addAction(0, "Snooze ${updated.snoozeMinutes}m", snoozePi)

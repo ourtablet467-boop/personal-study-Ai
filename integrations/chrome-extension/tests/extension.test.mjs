@@ -216,17 +216,21 @@ describe("NOVA Chrome Extension Core Logic", () => {
     const sentMessages = [];
     const mockSendNative = async (msg) => {
       sentMessages.push(msg);
+      if (msg.type === "SET_ACTIVE_USER") {
+        return { ok: true, activeUserId: msg.userId };
+      }
       if (msg.type === "PING") {
-        return { ok: true, type: "PONG", agentVersion: "1.1.0", deviceId: "win_1", queueDepth: 2 };
+        return { ok: true, type: "PONG", agentVersion: "1.2.0", deviceId: "win_1", queueDepth: 3 };
       }
       if (msg.type === "FETCH_PENDING") {
         return {
           ok: true,
           type: "PENDING_BATCH",
-          device: { deviceId: "win_1", deviceName: "My PC" },
+          device: { deviceId: "win_1", deviceName: "HP EliteBook G6" },
           events: [
-            { eventId: "e1", deviceId: "win_1", applicationIdentifier: "obsidian.exe", activityCategory: "STUDY", dateKey: "2026-12-05", startedAt: 1000, endedAt: 61000, durationSeconds: 60 },
-            { eventId: "e2", deviceId: "win_1", applicationIdentifier: "steam.exe", activityCategory: "BLOCKED", dateKey: "2026-12-05", startedAt: 62000, endedAt: 122000, durationSeconds: 60 }
+            { eventId: "e1", userId: "uid_A", deviceId: "win_1", applicationIdentifier: "obsidian.exe", activityCategory: "STUDY", dateKey: "2026-12-05", startedAt: 1000, endedAt: 61000, durationSeconds: 60 },
+            { eventId: "e2", userId: "uid_A", deviceId: "win_1", applicationIdentifier: "steam.exe", activityCategory: "BLOCKED", dateKey: "2026-12-05", startedAt: 62000, endedAt: 122000, durationSeconds: 60 },
+            { eventId: "e_foreign", userId: "uid_B", deviceId: "win_1", applicationIdentifier: "discord.exe", activityCategory: "DISTRACTION", dateKey: "2026-12-05", startedAt: 1000, endedAt: 61000, durationSeconds: 60 }
           ]
         };
       }
@@ -236,9 +240,14 @@ describe("NOVA Chrome Extension Core Logic", () => {
       return { ok: true };
     };
 
-    const uploadEvent = async (ev) => ev.eventId === "e1";
+    const uploadedIds = [];
+    const uploadEvent = async (ev) => {
+      uploadedIds.push(ev.eventId);
+      return ev.eventId === "e1";
+    };
     const res = await syncWindowsNativeBridge({
       sendNative: mockSendNative,
+      currentUserId: "uid_A",
       uploadEvent,
       uploadWindowsDevice: async () => true,
       policyPayload: { focusShieldActive: true, monitoringPaused: false, rules: {} }
@@ -247,7 +256,12 @@ describe("NOVA Chrome Extension Core Logic", () => {
     assert.equal(res.connected, true);
     assert.equal(res.uploaded, 1);
     assert.equal(res.acked, 1);
+    // Foreign account event must NEVER be uploaded or ACKed
+    assert.deepEqual(uploadedIds, ["e1", "e2"]);
+    const setUidMsg = sentMessages.find((m) => m.type === "SET_ACTIVE_USER");
+    assert.equal(setUidMsg.userId, "uid_A");
     const ackMsg = sentMessages.find((m) => m.type === "ACK_EVENTS");
     assert.deepEqual(ackMsg.eventIds, ["e1"]);
+    assert.equal(ackMsg.userId, "uid_A");
   });
 });

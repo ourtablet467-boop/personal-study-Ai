@@ -1,33 +1,27 @@
-# NOVA Windows Companion Agent
+# NOVA Windows Companion (`com.nova.local_bridge`)
 
-> **Current Status (Part 4.1):** **Baseline Win32 Polling Script Only — Part 4.2 Not Yet Implemented.**
-> This directory currently provides the minimal `nova_windows_agent.py` baseline script. Production desktop companion components reserved for **Part 4.2** (requiring a Windows machine for implementation and runtime validation) are **NOT** present yet:
-> - Local SQLite offline event queue & retry worker
-> - Chrome Native Messaging host (`com.nova.local_bridge`)
-> - Windows system tray UI & Focus Shield overlay
-> - `install_nova_companion.ps1` installer script
-> - PyInstaller packaging spec / `.exe` build artifacts
-> - Windows-specific automated runtime tests
+Private, privacy-first Windows companion for **HP EliteBook G6** synced via the NOVA Chrome Extension MV3 Native Messaging bridge.
 
-## What Currently Exists
-- `nova_windows_agent.py`: Baseline Python script that polls Windows foreground process executable names via `pywin32` (`GetForegroundWindow` + `GetWindowThreadProcessId`), classifies them (`STUDY`, `PRODUCTIVE`, `NEUTRAL`, `DISTRACTION`, `BLOCKED`), and posts `ActivityEvent` documents to Firestore.
-- `requirements.txt`: Python dependencies (`pywin32`, `psutil`, `requests`).
-- `config.example.json`: Template configuration file (copy to `config.json`, which is ignored by git).
+## Privacy & Security Guarantees
+- Captures **ONLY** the foreground process executable basename (e.g., `code.exe`, `obsidian.exe`, `steam.exe`).
+- **NEVER** reads window titles, document names, URLs, keystrokes, clipboard, passwords, or screenshots.
+- **ZERO** embedded Firebase tokens, API keys, or secrets in `config.json`. Cloud auth & Firestore uploads happen inside the authenticated NOVA Chrome Extension via `com.nova.local_bridge`.
+- **Reversible Focus Shield**: Displays a gentle non-blocking banner with a 2-minute emergency bypass and never kills Windows processes (`taskkill` / `TerminateProcess` are never used).
 
-## Privacy Boundaries
-- Reads **only** the foreground executable `.exe` filename and idle duration.
-- Never records window titles, keystrokes, clipboard contents, passwords, or screenshots.
-- Never embeds Gemini API keys.
-- Overlapping Chrome browser intervals (`chrome.exe`, `msedge.exe`, `brave.exe`, etc.) are automatically subtracted in analytics when the NOVA Chrome Extension reports domain activity for that time window.
+## Installation on Windows (HP EliteBook G6)
+1. Install Python 3.10+ and run:
+   ```powershell
+   pip install -r requirements.txt
+   ```
+2. Load `integrations/chrome-extension/` unpacked in `chrome://extensions`, open Extension Options, and copy your Extension ID.
+3. Run the per-user PowerShell installer (no Administrator rights needed):
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\install_nova_companion.ps1 -ExtensionId "<YOUR_CHROME_EXTENSION_ID>"
+   ```
+   (Optional: pass `-EnableAutoStart` if you explicitly want Windows startup autostart in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.)
+4. Open Extension Options and click **Sync & Test Windows Bridge** to confirm the handshake.
 
-## Linux Container Verification Limit
-Because this development environment runs on Linux, Windows Win32 APIs (`pywin32`) cannot execute here. Only Python bytecode syntax verification runs in this environment:
+## Automated Tests (Local / CI)
 ```bash
-python3 -m py_compile integrations/windows-agent/nova_windows_agent.py
+python3 -m unittest discover -s integrations/windows-agent/tests -p "test_*.py" -v
 ```
-
-## Baseline Setup (Windows 10/11)
-1. Install Python 3.10+ on Windows.
-2. `pip install -r requirements.txt`
-3. Copy `config.example.json` to `config.json` (keep `config.json` local; never commit secrets) and fill in your Firebase IDs and user Auth token.
-4. Run `python nova_windows_agent.py config.json`.

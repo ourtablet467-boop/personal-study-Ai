@@ -13,11 +13,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -36,14 +34,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.AlarmOff
 import androidx.compose.material.icons.rounded.BrightnessHigh
 import androidx.compose.material.icons.rounded.BrightnessLow
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Snooze
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -75,13 +74,13 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.MainActivity
 import com.example.R
 import com.example.model.AppLanguage
 import com.example.ui.components.NovaAnimState
 import com.example.ui.components.NovaCharacter
 import com.example.ui.theme.SproutTheme
-import com.google.firebase.Firebase
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -92,6 +91,7 @@ import kotlin.math.roundToInt
 class WakeAlarmActivity : ComponentActivity() {
 
     companion object {
+        const val EXTRA_ALARM_ID = "extra_alarm_id"
         const val EXTRA_TRIGGER_EPOCH_MS = "extra_trigger_epoch_ms"
         const val EXTRA_IS_SNOOZE = "extra_is_snooze"
         const val EXTRA_IS_PREVIEW = "extra_is_preview"
@@ -100,10 +100,12 @@ class WakeAlarmActivity : ComponentActivity() {
 
         fun createLaunchIntent(
             context: Context,
+            alarmId: String = "primary",
             isPreview: Boolean = false,
             messageText: String? = null,
             messageStyle: String? = null
         ): Intent = Intent(context, WakeAlarmActivity::class.java).apply {
+            putExtra(EXTRA_ALARM_ID, alarmId)
             putExtra(EXTRA_IS_PREVIEW, isPreview)
             putExtra(EXTRA_TRIGGER_EPOCH_MS, if (isPreview) -1L else System.currentTimeMillis())
             if (!messageText.isNullOrBlank()) putExtra(EXTRA_MESSAGE_TEXT, messageText)
@@ -129,7 +131,8 @@ class WakeAlarmActivity : ComponentActivity() {
 
         val store = WakeAlarmConfigStore(this)
         val routineStore = WakeLightRoutineStore(this)
-        val config = store.loadSync()
+        val alarmId = intent?.getStringExtra(EXTRA_ALARM_ID)?.takeIf { it.isNotBlank() } ?: "primary"
+        val config = store.getAlarm(alarmId) ?: store.loadSync(alarmId)
         val isPreview = intent?.getBooleanExtra(EXTRA_IS_PREVIEW, false) ?: false
         val isSnooze = intent?.getBooleanExtra(EXTRA_IS_SNOOZE, false) ?: false
         val triggerEpochMs = intent?.getLongExtra(EXTRA_TRIGGER_EPOCH_MS, System.currentTimeMillis())
@@ -141,10 +144,18 @@ class WakeAlarmActivity : ComponentActivity() {
 
         if (!isPreview) {
             WakeAlarmPlaybackController.ensureActivitySynced(this, triggerEpochMs, config)
+            WakeRoutineForegroundService.startAlarmForeground(
+                context = this,
+                alarmId = config.alarmId,
+                triggerEpochMs = triggerEpochMs,
+                messageText = initialMessage,
+                messageStyle = initialStyle
+            )
         }
 
         setContent {
             val isBangla = config.language == AppLanguage.BN
+            val serviceSnap by WakeRoutineForegroundService.liveSnapshot.collectAsStateWithLifecycle()
             SproutTheme(darkTheme = true, isBangla = isBangla) {
                 WakeAlarmScreen(
                     config = config,
@@ -153,9 +164,20 @@ class WakeAlarmActivity : ComponentActivity() {
                     isPreview = isPreview,
                     isSnooze = isSnooze,
                     triggerEpochMs = triggerEpochMs,
-                    snoozeCountUsed = store.getSnoozeCount(),
+                    snoozeCountUsed = store.getSnoozeCount(config.alarmId),
                     hasLightSensor = hasLightSensor,
                     routineStore = routineStore,
+                    externalSnapshot = if (isPreview) null else serviceSnap,
+                    onStartLightRoutineService = {
+                        if (!isPreview) {
+                            WakeRoutineForegroundService.startLightRoutine(this, config.alarmId, triggerEpochMs)
+                        }
+                    },
+                    onManualConfirmService = {
+                        if (!isPreview) {
+                            WakeRoutineForegroundService.confirmManually(this, config.alarmId, triggerEpochMs)
+                        }
+                    },
                     onSilenceToggle = { silenced ->
                         if (isPreview) {
                             if (silenced) {
@@ -165,7 +187,9 @@ class WakeAlarmActivity : ComponentActivity() {
                                     context = this,
                                     track = config.musicTrack,
                                     volumePercent = config.musicVolumePercent,
-                                    musicEnabled = config.musicEnabled
+                                    musicEnabled = config.musicEnabled,
+                                    customUriString = config.studyMusicUri.ifBlank { config.alarmSoundUri },
+                                    isAlertRingMode = true
                                 )
                             }
                         } else {
@@ -173,40 +197,41 @@ class WakeAlarmActivity : ComponentActivity() {
                         }
                     },
                     onSnooze = {
+                        WakeRoutineForegroundService.stopService(this)
                         WakeAlarmPlaybackController.stopAll(this)
                         WakeAlarmScheduler.dismissActiveNotification(this)
                         routineStore.clear()
                         if (!isPreview) {
-                            val used = store.getSnoozeCount()
+                            val used = store.getSnoozeCount(config.alarmId)
                             if (used < config.maxSnoozes) {
-                                store.setSnoozeCount(used + 1)
-                                WakeAlarmScheduler.scheduleSnooze(this, config.snoozeMinutes, config.label)
+                                store.setSnoozeCount(config.alarmId, used + 1)
+                                WakeAlarmScheduler.scheduleSnooze(
+                                    context = this,
+                                    alarmId = config.alarmId,
+                                    snoozeMinutes = config.snoozeMinutes,
+                                    label = config.label
+                                )
                             }
                         }
                         finish()
                     },
-                    onDismiss = {
+                    onEmergencyOverride = { disableFutureRepeats ->
+                        WakeRoutineForegroundService.stopService(this)
                         WakeAlarmPlaybackController.stopAll(this)
                         WakeAlarmScheduler.dismissActiveNotification(this)
                         routineStore.clear()
                         if (!isPreview) {
-                            store.setSnoozeCount(0)
-                        }
-                        finish()
-                    },
-                    onDisableAlarm = {
-                        WakeAlarmPlaybackController.stopAll(this)
-                        WakeAlarmScheduler.cancelAll(this)
-                        routineStore.clear()
-                        if (!isPreview) {
-                            store.setSnoozeCount(0)
-                            val updated = config.copy(
-                                enabled = false,
-                                nextTriggerEpochMs = 0L,
-                                exactScheduleUsed = false
-                            )
-                            store.saveSync(updated)
-                            bestEffortSyncAlarmDisabled(updated)
+                            store.setSnoozeCount(config.alarmId, 0)
+                            if (disableFutureRepeats) {
+                                WakeAlarmScheduler.cancelAlarm(this, config.alarmId)
+                                val updated = config.copy(
+                                    enabled = false,
+                                    nextTriggerEpochMs = 0L,
+                                    exactScheduleUsed = false
+                                )
+                                store.saveAlarmSync(updated)
+                                bestEffortSyncAlarmDisabled(updated)
+                            }
                         }
                         finish()
                     },
@@ -214,15 +239,17 @@ class WakeAlarmActivity : ComponentActivity() {
                         if (isPreview) {
                             WakeAlarmPlaybackController.stopPreviewAudio()
                         } else {
+                            WakeRoutineForegroundService.stopService(this)
                             WakeAlarmPlaybackController.completeRoutine(this)
                         }
                         WakeAlarmScheduler.dismissActiveNotification(this)
                         routineStore.clear()
                         if (!isPreview) {
-                            store.setSnoozeCount(0)
+                            store.setSnoozeCount(config.alarmId, 0)
                         }
                     },
                     onOpenNovaApp = {
+                        WakeRoutineForegroundService.stopService(this)
                         WakeAlarmPlaybackController.stopAll(this)
                         WakeAlarmScheduler.dismissActiveNotification(this)
                         routineStore.clear()
@@ -265,7 +292,8 @@ class WakeAlarmActivity : ComponentActivity() {
             if (isPreview) {
                 WakeAlarmPlaybackController.stopPreviewAudio()
             } else {
-                WakeAlarmPlaybackController.stopAll(this)
+                WakeAlarmPlaybackController.stopAudioOnly()
+                WakeAlarmPlaybackController.stopVibration(this)
             }
         }
         super.onDestroy()
@@ -284,10 +312,12 @@ fun WakeAlarmScreen(
     snoozeCountUsed: Int,
     hasLightSensor: Boolean,
     routineStore: WakeLightRoutineStore? = null,
+    externalSnapshot: LightRoutineSnapshot? = null,
+    onStartLightRoutineService: () -> Unit = {},
+    onManualConfirmService: () -> Unit = {},
     onSilenceToggle: (silenced: Boolean) -> Unit,
     onSnooze: () -> Unit,
-    onDismiss: () -> Unit,
-    onDisableAlarm: () -> Unit,
+    onEmergencyOverride: (disableFutureRepeats: Boolean) -> Unit,
     onRoutineCompleted: () -> Unit,
     onOpenNovaApp: () -> Unit
 ) {
@@ -296,21 +326,24 @@ fun WakeAlarmScreen(
     val scope = rememberCoroutineScope()
 
     val isBangla = config.language == AppLanguage.BN
+    var showEmergencyConfirmDialog by rememberSaveable { mutableStateOf(false) }
+
     var audioSilenced by rememberSaveable(triggerEpochMs, isPreview) {
         mutableStateOf(
             if (isPreview) false else WakeAlarmPlaybackController.isMutedForTrigger(triggerEpochMs)
         )
     }
 
-    val tracker = remember(config.lightThresholdLux, config.lightRoutineMinutes, hasLightSensor, triggerEpochMs) {
+    val tracker = remember(config.alarmId, config.lightThresholdLux, config.lightRoutineMinutes, hasLightSensor, triggerEpochMs) {
         LightConfirmationTracker(
+            alarmId = config.alarmId,
             thresholdLux = config.lightThresholdLux,
             requiredMinutes = config.lightRoutineMinutes,
             gracePeriodMs = 8_000L,
             sensorAvailable = hasLightSensor
         ).apply {
             if (!isPreview) {
-                routineStore?.loadForTrigger(triggerEpochMs)?.let { saved ->
+                routineStore?.loadForTrigger(triggerEpochMs, config.alarmId)?.let { saved ->
                     restoreState(saved)
                 }
             }
@@ -318,29 +351,38 @@ fun WakeAlarmScreen(
     }
 
     var routineStarted by rememberSaveable(triggerEpochMs, isPreview) {
-        mutableStateOf(!config.lightRoutineEnabled || tracker.snapshot().confirmedElapsedMs > 0L)
+        mutableStateOf(
+            !config.lightRoutineEnabled ||
+                tracker.snapshot().confirmedElapsedMs > 0L ||
+                (externalSnapshot?.confirmedElapsedMs ?: 0L) > 0L
+        )
     }
-    var routineSnapshot by remember(tracker) { mutableStateOf(tracker.snapshot()) }
+    var localSnapshot by remember(tracker) { mutableStateOf(tracker.snapshot()) }
     var previewCompletedOverride by remember { mutableStateOf(false) }
 
+    val routineSnapshot = externalSnapshot ?: localSnapshot
     val isMorningCompleted = (config.lightRoutineEnabled && routineSnapshot.completed) || previewCompletedOverride
 
-    // Start preview sound cleanly via isolated preview synthesizer when preview launches
-    LaunchedEffect(isPreview, config.musicEnabled, config.musicTrack, config.musicVolumePercent) {
-        if (isPreview && config.musicEnabled && !audioSilenced) {
+    // Preview audio when preview launches
+    LaunchedEffect(isPreview, config.alarmSoundUri, config.alarmVolumePercent) {
+        if (isPreview && !audioSilenced) {
             WakeAlarmPlaybackController.startPreviewAudio(
                 context = context,
-                track = config.musicTrack,
-                volumePercent = config.musicVolumePercent,
-                musicEnabled = true
+                track = WakeMusicTrack.DAWN_CHIMES,
+                volumePercent = config.alarmVolumePercent,
+                musicEnabled = true,
+                customUriString = config.alarmSoundUri,
+                isAlertRingMode = true
             )
         }
     }
 
-    // Transition live alarm into gentle light-routine ambience once routine starts
+    // Transition live alarm into study music once light routine starts
     LaunchedEffect(isPreview, routineStarted, config.lightRoutineEnabled, isMorningCompleted) {
         if (!isPreview && config.lightRoutineEnabled && routineStarted && !isMorningCompleted) {
-            WakeAlarmPlaybackController.transitionToLightAmbience(context, triggerEpochMs, config)
+            if (externalSnapshot == null) {
+                WakeAlarmPlaybackController.transitionToLightAmbience(context, triggerEpochMs, config)
+            }
         }
     }
 
@@ -351,81 +393,86 @@ fun WakeAlarmScreen(
         }
     }
 
-    // Lifecycle-aware ambient light sensor & 1s timer monitoring.
-    // Unregisters on ON_PAUSE and pauses tracker clock so unmonitored time NEVER counts.
-    DisposableEffect(lifecycleOwner, routineStarted, config.lightRoutineEnabled, isMorningCompleted) {
-        var sensorJob: Job? = null
-        var tickJob: Job? = null
+    // Local lifecycle-aware ambient light sensor & 1s ticker when foreground service snapshot is not active (e.g., preview / tests)
+    DisposableEffect(lifecycleOwner, routineStarted, config.lightRoutineEnabled, isMorningCompleted, externalSnapshot != null) {
+        if (externalSnapshot != null) {
+            onDispose { }
+        } else {
+            var sensorJob: Job? = null
+            var tickJob: Job? = null
 
-        fun syncAudioWithLightSnapshot(next: LightRoutineSnapshot) {
-            if (isPreview) return
-            if (next.alarmRetriggeredByDarkness) {
-                WakeAlarmPlaybackController.onDarknessRetrigger(context, triggerEpochMs, config)
-            } else if (next.isLightBrightEnough && WakeAlarmPlaybackController.currentPhase == WakeAudioPhase.DARKNESS_REMINDER) {
-                WakeAlarmPlaybackController.transitionToLightAmbience(context, triggerEpochMs, config)
+            fun syncAudioWithLightSnapshot(next: LightRoutineSnapshot) {
+                if (isPreview) return
+                if (next.alarmRetriggeredByDarkness) {
+                    WakeAlarmPlaybackController.onDarknessRetrigger(context, triggerEpochMs, config)
+                } else if (next.isLightBrightEnough && WakeAlarmPlaybackController.currentPhase == WakeAudioPhase.DARKNESS_REMINDER) {
+                    WakeAlarmPlaybackController.transitionToLightAmbience(context, triggerEpochMs, config)
+                }
             }
-        }
 
-        fun startMonitoring() {
-            if (!config.lightRoutineEnabled || !routineStarted || isMorningCompleted) return
-            tracker.onMonitoringResumed(System.currentTimeMillis())
-            if (hasLightSensor && sensorJob?.isActive != true) {
-                sensorJob = scope.launch {
-                    WakeLightSensorReader.observeLux(context).collect { lux ->
-                        val next = tracker.onLuxSample(lux, System.currentTimeMillis())
-                        routineSnapshot = next
-                        syncAudioWithLightSnapshot(next)
+            fun startMonitoring() {
+                if (!config.lightRoutineEnabled || !routineStarted || isMorningCompleted) return
+                tracker.onMonitoringResumed(System.currentTimeMillis())
+                if (hasLightSensor && sensorJob?.isActive != true) {
+                    sensorJob = scope.launch {
+                        WakeLightSensorReader.observeLux(context).collect { lux ->
+                            val next = tracker.onLuxSample(lux, System.currentTimeMillis())
+                            localSnapshot = next
+                            syncAudioWithLightSnapshot(next)
+                        }
+                    }
+                }
+                if (tickJob?.isActive != true) {
+                    tickJob = scope.launch {
+                        while (isActive) {
+                            delay(1_000L)
+                            val next = tracker.onTimerTick(System.currentTimeMillis())
+                            localSnapshot = next
+                            syncAudioWithLightSnapshot(next)
+                        }
                     }
                 }
             }
-            if (tickJob?.isActive != true) {
-                tickJob = scope.launch {
-                    while (isActive) {
-                        delay(1_000L)
-                        val next = tracker.onTimerTick(System.currentTimeMillis())
-                        routineSnapshot = next
-                        syncAudioWithLightSnapshot(next)
-                    }
+
+            fun stopMonitoring() {
+                sensorJob?.cancel()
+                sensorJob = null
+                tickJob?.cancel()
+                tickJob = null
+                tracker.onMonitoringPaused()
+                if (!isPreview && config.lightRoutineEnabled) {
+                    routineStore?.save(tracker.exportState(triggerEpochMs))
                 }
             }
-        }
 
-        fun stopMonitoring() {
-            sensorJob?.cancel()
-            sensorJob = null
-            tickJob?.cancel()
-            tickJob = null
-            tracker.onMonitoringPaused()
-            if (!isPreview && config.lightRoutineEnabled) {
-                routineStore?.save(tracker.exportState(triggerEpochMs))
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_RESUME -> startMonitoring()
+                    Lifecycle.Event.ON_PAUSE -> stopMonitoring()
+                    else -> Unit
+                }
             }
-        }
-
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> startMonitoring()
-                Lifecycle.Event.ON_PAUSE -> stopMonitoring()
-                else -> Unit
+            lifecycleOwner.lifecycle.addObserver(observer)
+            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                startMonitoring()
             }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-            startMonitoring()
-        }
 
-        onDispose {
-            stopMonitoring()
-            lifecycleOwner.lifecycle.removeObserver(observer)
+            onDispose {
+                stopMonitoring()
+                lifecycleOwner.lifecycle.removeObserver(observer)
+            }
         }
     }
 
+    // Back button exits preview cleanly; on live alarm, prompts emergency override dialog instead of silently escaping
     BackHandler(enabled = true) {
         if (isPreview) {
-            onDismiss()
+            onEmergencyOverride(false)
+        } else {
+            showEmergencyConfirmDialog = true
         }
     }
 
-    // High-contrast dedicated dawn dark palette (>= 4.5:1 for all text & controls)
     val bgTop = if (isMorningCompleted) Color(0xFF0E2922) else Color(0xFF0D1722)
     val bgBottom = if (isMorningCompleted) Color(0xFF173D2B) else Color(0xFF162736)
     val cardBg = Color(0xFF1A2B38)
@@ -485,10 +532,9 @@ fun WakeAlarmScreen(
                     isBangla = isBangla,
                     isPreview = isPreview,
                     onOpenNovaApp = onOpenNovaApp,
-                    onClose = onDismiss
+                    onClose = { onEmergencyOverride(false) }
                 )
             } else {
-                // Header clock & label
                 Text(
                     text = config.formattedTime(),
                     style = MaterialTheme.typography.displaySmall,
@@ -509,7 +555,6 @@ fun WakeAlarmScreen(
                     companionName = "NOVA"
                 )
 
-                // Resolved Wake Message Card
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(20.dp),
@@ -546,7 +591,6 @@ fun WakeAlarmScreen(
                     }
                 }
 
-                // Ambient Light Routine Section
                 if (config.lightRoutineEnabled) {
                     Surface(
                         modifier = Modifier
@@ -590,7 +634,7 @@ fun WakeAlarmScreen(
                                     )
                                     Text(
                                         text = if (hasLightSensor) {
-                                            "Ambient Light Sensor • Target >= ${config.lightThresholdLux.roundToInt()} lx"
+                                            "Ambient Light Sensor • Target >= ${config.lightThresholdLux.roundToInt()} lx • ${config.effectiveStudyAudioLabel()}"
                                         } else {
                                             "Manual / Unverified Fallback (No Light Sensor on Device)"
                                         },
@@ -603,9 +647,9 @@ fun WakeAlarmScreen(
                             if (!routineStarted) {
                                 Text(
                                     text = if (isBangla) {
-                                        "ঘুম থেকে উঠে ঘরের বাতি জ্বালান বা জানালার পর্দা সরিয়ে রুটিন শুরু করুন।"
+                                        "ঘুম থেকে উঠে ঘরের বাতি জ্বালান। আলো নিশ্চিত হলে ${config.lightRoutineMinutes} মিনিটের মৃদু স্টাডি মিউজিক চালু হবে।"
                                     } else {
-                                        "Turn on room lights or open curtains, then start the continuous light confirmation countdown."
+                                        "Turn on room lights or open curtains, then start the ${config.lightRoutineMinutes}-minute light confirmation routine."
                                     },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = secondaryInk
@@ -614,6 +658,17 @@ fun WakeAlarmScreen(
                                     onClick = {
                                         routineStarted = true
                                         tracker.onMonitoringResumed(System.currentTimeMillis())
+                                        onStartLightRoutineService()
+                                        if (isPreview && config.musicEnabled && !audioSilenced) {
+                                            WakeAlarmPlaybackController.startPreviewAudio(
+                                                context = context,
+                                                track = config.musicTrack,
+                                                volumePercent = config.musicVolumePercent,
+                                                musicEnabled = true,
+                                                customUriString = config.studyMusicUri,
+                                                isAlertRingMode = false
+                                            )
+                                        }
                                     },
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = greenBtnBg,
@@ -627,7 +682,7 @@ fun WakeAlarmScreen(
                                     Icon(Icons.Rounded.LightMode, contentDescription = null)
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = if (isBangla) "লাইট রুটিন শুরু করুন" else "Open Light Confirmation Routine",
+                                        text = if (isBangla) "লাইট রুটিন শুরু করুন" else "Start Light Routine",
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
@@ -680,7 +735,11 @@ fun WakeAlarmScreen(
                                         border = BorderStroke(1.dp, goldHi)
                                     ) {
                                         Text(
-                                            text = "Room dropped below ${config.lightThresholdLux.roundToInt()} lx — keep lights on (${routineSnapshot.graceRemainingSec}s grace before progress resets).",
+                                            text = if (isBangla) {
+                                                "ঘরের আলো ${config.lightThresholdLux.roundToInt()} lx-এর নিচে নেমেছে — ${routineSnapshot.graceRemainingSec} সেকেন্ডের মধ্যে আলো ফেরান, না হলে মিউজিক থেমে অ্যালার্ম বাজবে।"
+                                            } else {
+                                                "Room dropped below ${config.lightThresholdLux.roundToInt()} lx — keep lights on (${routineSnapshot.graceRemainingSec}s grace before progress pauses and alarm reminds you)."
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = Color(0xFFFFF2C6),
                                             modifier = Modifier.padding(12.dp)
@@ -690,10 +749,15 @@ fun WakeAlarmScreen(
                                     Surface(
                                         shape = RoundedCornerShape(12.dp),
                                         color = coralSoftBg,
-                                        border = BorderStroke(1.dp, coralInk)
+                                        border = BorderStroke(1.dp, coralInk),
+                                        modifier = Modifier.testTag("darkness_reminder_banner")
                                     ) {
                                         Text(
-                                            text = "Gentle reminder: Room stayed dark past grace time, so countdown reset (resets: ${routineSnapshot.darknessResetCount}). Bring bright light back to resume.",
+                                            text = if (isBangla) {
+                                                "Room light is too low (ঘরের আলো অনেক কম) — মিউজিক পজ করা হয়েছে এবং পূর্বের সম্পন্ন সময় সংরক্ষিত আছে। বাকি সময় চালু করতে আলো বাড়ান।"
+                                            } else {
+                                                "Room light is too low — study music paused and your completed progress is saved (interruptions: ${routineSnapshot.darknessResetCount}). Bring room light >= ${config.lightThresholdLux.roundToInt()} lx to resume remaining time."
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = coralInk,
                                             modifier = Modifier.padding(12.dp)
@@ -703,7 +767,8 @@ fun WakeAlarmScreen(
                                     if (!routineSnapshot.manuallyConfirmed) {
                                         OutlinedButton(
                                             onClick = {
-                                                routineSnapshot = tracker.confirmManually(System.currentTimeMillis())
+                                                localSnapshot = tracker.confirmManually(System.currentTimeMillis())
+                                                onManualConfirmService()
                                             },
                                             border = BorderStroke(1.5.dp, goldHi),
                                             colors = ButtonDefaults.outlinedButtonColors(contentColor = goldHi),
@@ -728,7 +793,11 @@ fun WakeAlarmScreen(
                                     )
                                 } else {
                                     Text(
-                                        text = "Ambient light verified — keep room lit until timer finishes!",
+                                        text = if (isBangla) {
+                                            "আলো নিশ্চিত হয়েছে — বাকি সময় শেষ না হওয়া পর্যন্ত বাতি জ্বালিয়ে রাখুন!"
+                                        } else {
+                                            "Ambient light verified — keep room lit while study music plays until timer completes!"
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = greenHi
                                     )
@@ -763,7 +832,7 @@ fun WakeAlarmScreen(
                     }
                 }
 
-                // Always-Accessible Emergency Controls (never gated behind light routine)
+                // Controls: Silence / Snooze / Deliberate Emergency Override (NO casual 1-tap Dismiss!)
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -777,7 +846,7 @@ fun WakeAlarmScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = if (isBangla) "তাৎক্ষণিক কন্ট্রোল (সবসময় সক্রিয়)" else "Emergency & Audio Controls (Always Available)",
+                            text = if (isBangla) "অডিও ও জরুরি কন্ট্রোল" else "Audio & Emergency Controls",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             color = secondaryInk
@@ -844,44 +913,106 @@ fun WakeAlarmScreen(
                             }
                         }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
+                        if (isPreview) {
                             Button(
-                                onClick = onDismiss,
+                                onClick = { onEmergencyOverride(false) },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = Color(0xFFB71C1C),
                                     contentColor = Color.White
                                 ),
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .fillMaxWidth()
                                     .height(50.dp)
-                                    .testTag("alarm_dismiss_button")
+                                    .testTag("alarm_exit_preview_button")
                             ) {
                                 Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(if (isPreview) "Exit Preview" else "Dismiss", fontWeight = FontWeight.Bold)
+                                Text("Exit Preview", fontWeight = FontWeight.Bold)
                             }
-
+                        } else {
                             OutlinedButton(
-                                onClick = onDisableAlarm,
+                                onClick = { showEmergencyConfirmDialog = true },
                                 border = BorderStroke(1.5.dp, Color(0xFFFF8A8A)),
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFFFB8B8)),
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .fillMaxWidth()
                                     .height(50.dp)
-                                    .testTag("alarm_disable_button")
+                                    .testTag("alarm_emergency_override_button")
                             ) {
-                                Icon(Icons.Rounded.AlarmOff, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Disable Alarm", fontWeight = FontWeight.Bold)
+                                Icon(Icons.Rounded.WarningAmber, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = if (isBangla) "জরুরি ওভাররাইড (নিশ্চিতকরণ প্রয়োজন)" else "Emergency Override (Confirmation Required)",
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showEmergencyConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showEmergencyConfirmDialog = false },
+            modifier = Modifier.testTag("emergency_override_dialog"),
+            title = {
+                Text(
+                    text = if (isBangla) "জরুরি ওভাররাইড নিশ্চিত করবেন?" else "Confirm Emergency Override?",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = if (isBangla) {
+                        "ঘরের আলোর রুটিন এখনো সম্পূর্ণ হয়নি। শুধুমাত্র বাস্তব কোনো জরুরি অবস্থায় অ্যালার্ম ও রুটিন থামাতে এটি ব্যবহার করুন।"
+                    } else {
+                        "Your continuous room-light wake protocol is still active. Only stop this alarm early for a genuine emergency."
+                    }
+                )
+            },
+            confirmButton = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            showEmergencyConfirmDialog = false
+                            tracker.markEmergencyOverride()
+                            onEmergencyOverride(false)
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFFB71C1C),
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("confirm_emergency_override_button")
+                    ) {
+                        Text(if (isBangla) "হ্যাঁ, এখন অ্যালার্ম থামান" else "Confirm Emergency Stop")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            showEmergencyConfirmDialog = false
+                            tracker.markEmergencyOverride()
+                            onEmergencyOverride(true)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("confirm_override_and_disable_button")
+                    ) {
+                        Text(if (isBangla) "থামান এবং এই অ্যালার্মটি বন্ধ করুন" else "Stop & Disable Future Repeats")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showEmergencyConfirmDialog = false },
+                    modifier = Modifier.testTag("cancel_emergency_override_button")
+                ) {
+                    Text(if (isBangla) "রুটিনে ফিরে যান" else "Stay in Routine")
+                }
+            }
+        )
     }
 }
 
@@ -949,9 +1080,9 @@ private fun MorningCompletionScene(
                 )
                 Text(
                     text = if (isBangla) {
-                        "তুমি সফলভাবে সকালের রুটিন সম্পন্ন করেছো। আজকের প্রথম ফোকাস সেশন শুরু করতে NOVA প্রস্তুত।"
+                        "তুমি সফলভাবে ${config.lightRoutineMinutes}-মিনিটের সকালের আলোর রুটিন সম্পন্ন করেছো। আজকের প্রথম ফোকাস সেশন শুরু করতে NOVA প্রস্তুত।"
                     } else {
-                        "Your morning wake routine is complete and audio is stopped. Open NOVA to lock in your first study sprint."
+                        "Your ${config.lightRoutineMinutes}-minute wake routine is complete and audio is stopped. Open NOVA to lock in your first study sprint."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = secondaryInk

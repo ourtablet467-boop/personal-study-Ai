@@ -355,14 +355,24 @@ export function buildDeviceRegistrationDoc({
 
 /**
  * Pure coordinator for Windows Companion Native Messaging sync.
- * Sends ACK_EVENTS ONLY for events whose Firestore upload succeeded.
+ * Enforces strict account scoping (SET_ACTIVE_USER + event.userId check) and sends
+ * ACK_EVENTS ONLY for events whose Firestore upload succeeded.
  */
 export async function syncWindowsNativeBridge({
   sendNative,
+  currentUserId = "",
   uploadEvent,
   uploadWindowsDevice,
   policyPayload
 }) {
+  if (currentUserId) {
+    await sendNative({
+      type: "SET_ACTIVE_USER",
+      requestId: `uid_${Date.now()}`,
+      userId: currentUserId
+    });
+  }
+
   const ping = await sendNative({
     type: "PING",
     requestId: `ping_${Date.now()}`
@@ -374,6 +384,7 @@ export async function syncWindowsNativeBridge({
   const batch = await sendNative({
     type: "FETCH_PENDING",
     requestId: `fetch_${Date.now()}`,
+    userId: currentUserId || undefined,
     limit: 50
   });
   if (!batch || !batch.ok) {
@@ -387,6 +398,9 @@ export async function syncWindowsNativeBridge({
   const events = Array.isArray(batch.events) ? batch.events : [];
   const ackIds = [];
   for (const ev of events) {
+    if (currentUserId && ev?.userId && ev.userId !== currentUserId) {
+      continue;
+    }
     const ok = await uploadEvent(ev);
     if (ok && ev.eventId) {
       ackIds.push(ev.eventId);
@@ -398,6 +412,7 @@ export async function syncWindowsNativeBridge({
     const ackRes = await sendNative({
       type: "ACK_EVENTS",
       requestId: `ack_${Date.now()}`,
+      userId: currentUserId || undefined,
       eventIds: ackIds
     });
     if (ackRes && ackRes.ok) {
