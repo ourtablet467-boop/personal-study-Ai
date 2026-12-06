@@ -62,8 +62,9 @@ Collection: `/users/{userId}/devices/{deviceId}`
 }
 ```
 
-### Device Status Resolution
-- **Revoked**: `revokedAt > 0` -> blocked in Firestore rules from uploading `activityEvents`, `activeSessions`, or holding `focusLeases`.
+### Device Status Resolution & Enforcement
+- **Active Registered Device Required**: `activityEvents`, `activeSessions`, and `focusLeases` require an active registered device document in `/users/{userId}/devices/{deviceId}` with matching `userId`, valid `platform`, and `revokedAt == 0`. Unregistered device IDs are denied by Firestore rules.
+- **Revoked**: `revokedAt > 0` -> blocked in Firestore rules from uploading `activityEvents`, `activeSessions`, claiming `focusLeases`, un-revoking itself, or being deleted cleanly while revoked.
 - **Monitoring Paused**: `monitoringPaused == true`
 - **Permission Unavailable**: `permissionStatus in ["DENIED", "UNAVAILABLE"]`
 - **Connected**: recent `lastSeenAt` (within 5 minutes) and active sync
@@ -102,8 +103,8 @@ Collection: `/users/{userId}/focusLeases/active`
 ### Lease Rules
 1. **Heartbeat & Expiry**: Active lease holder refreshes `lastHeartbeatAt` & sets `leaseExpiresAt = now + 90_000` (90 seconds) every 25–30s (and immediately on pause/resume/start).
 2. **Acquisition Transaction**:
-   - If no active lease exists, OR `status` is terminal (`COMPLETED`/`INTERRUPTED`/`CANCELLED`), OR `ownerDeviceId == thisDeviceId`, OR `leaseExpiresAt <= now`: acquire lease atomically (`transferVersion + 1`).
-   - If an un-expired `ACTIVE`/`PAUSED` lease is held by another `ownerDeviceId`: **return conflict** with current owner metadata so the UI shows `"Focus session currently active on <Device Name> (<Platform>)"` and offers explicit **Transfer Session to This Device**.
+   - If no active lease exists, OR `status` is terminal (`COMPLETED`/`INTERRUPTED`/`CANCELLED`), OR `leaseExpiresAt <= now`, OR (`ownerDeviceId == thisDeviceId` AND `sessionId == incomingSessionId`): acquire/resume lease atomically (`transferVersion + 1`).
+   - If an un-expired `ACTIVE`/`PAUSED` lease has a different `ownerDeviceId` OR a different `sessionId` (e.g., another browser tab on the same device): **return conflict** with current owner metadata instead of silently overwriting, offering explicit **Transfer Session to This Device**.
 3. **Explicit Transfer**: User taps **Transfer Session to This Device**, which runs a Firestore transaction verifying current `sessionId`/`transferVersion`, preserves elapsed `accumulatedSeconds` (plus running delta if `ACTIVE`), updates `ownerDeviceId`, `ownerPlatform`, `ownerDeviceName`, increments `transferVersion`, and resets `leaseExpiresAt`. Previous device observes ownership change and steps down cleanly without double-logging `StudyLog`.
 4. **Offline Fallback (Honest)**:
    - If the client is offline when starting a focus session, it NEVER fabricates a cloud lease.
@@ -119,9 +120,9 @@ Collection: `/users/{userId}/focusLeases/active`
    - **Verified Focus Timer (`FOCUS_TIMER` in `studyLogs`)**: Authoritative source for study streaks, XP rewards, and leaderboard standing.
    - **Manual Study Entry (`MANUAL` in `studyLogs`)**: Tracked as self-logged minutes, visibly separated from verified timer minutes.
    - **Observed Activity (`ANDROID_USAGE`, `BROWSER_EXTENSION`, `WINDOWS_AGENT` in `activityEvents`)**: Diagnostic telemetry only—**never** grants XP, streak credit, or leaderboard standing, and **never** counts as proof of learning on its own.
-2. **Browser Executable vs. Extension Domain Suppression**:
+2. **Browser Executable vs. Extension Domain Interval Subtraction**:
    - Known browser executables (`chrome.exe`, `msedge.exe`, `brave.exe`, `firefox.exe`, `opera.exe`, `vivaldi.exe`, `arc.exe`, `chromium.exe`) detected by the Windows Companion are flagged as browser host processes.
-   - When computing Windows/Desktop study & distraction totals, if `BROWSER_EXTENSION` (`BROWSER` platform) `ActivityEvent` records exist on the same `dateKey` (and overlap or cover that browser window), the browser `.exe` rollup is **suppressed from additive category totals** so Chrome Extension's domain-level classification (`STUDY`/`PRODUCTIVE`/`DISTRACTION`/`BLOCKED`) is authoritative without double-counting!
+   - When computing Windows/Desktop study & distraction totals, merged `[startedAt, endedAt]` intervals from `BROWSER_EXTENSION` (`BROWSER` platform) on the matching `dateKey` are **subtracted** from Windows browser `.exe` intervals so overlapping Chrome Extension time is never double-counted while non-overlapping browser time (e.g., `msedge.exe` or hours when Chrome extension was paused) is preserved accurately!
    - Non-browser desktop apps (`obsidian.exe`, `anki.exe`, `code.exe`, `steam.exe`, etc.) continue to aggregate normally under Windows.
 3. **Interval Overlap Union / Monotonic Bucket Deduplication**:
    - Within the same `deviceId + dateKey + applicationIdentifier + domain`, deterministic doc ID `${deviceId}_${dateKey}_${safeIdentifier}` prevents duplicate inserts across retries or offline backlog replays.

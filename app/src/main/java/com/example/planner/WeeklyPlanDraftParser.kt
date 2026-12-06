@@ -224,7 +224,7 @@ object WeeklyPlanDraftParser {
                 if (headingDay != null && isPureDayHeader(heading)) {
                     currentSectionDay = headingDay
                 } else if (chapterPrefixRegex.matches(heading)) {
-                    currentChapter = heading.take(100)
+                    currentChapter = heading.take(300)
                 } else if (heading.isNotBlank()) {
                     currentSubjectName = ensureSubjectTracked(heading)
                     currentChapter = ""
@@ -232,13 +232,17 @@ object WeeklyPlanDraftParser {
                 return@forEachIndexed
             }
 
-            // Check heading ending with ":" like "Physics 1st Paper:" or "Chapter 3:"
+            // Check heading ending with ":" like "Physics 1st Paper:" or "Chapter 3: ..." (chapter headers allowed up to 300 chars)
             val isBullet = bulletRegex.containsMatchIn(rawLine)
-            if (!isBullet && rawLine.endsWith(":") && rawLine.length <= 80) {
-                val header = rawLine.dropLast(1).trim()
+            val colonHeaderCandidate = if (!isBullet && rawLine.endsWith(":")) rawLine.dropLast(1).trim() else ""
+            val isChapterColonHeader = colonHeaderCandidate.isNotBlank() &&
+                chapterPrefixRegex.matches(colonHeaderCandidate) &&
+                colonHeaderCandidate.length <= 300
+            if (!isBullet && rawLine.endsWith(":") && (rawLine.length <= 80 || isChapterColonHeader)) {
+                val header = colonHeaderCandidate
                 if (header.isNotBlank()) {
                     if (chapterPrefixRegex.matches(header)) {
-                        currentChapter = header.take(100)
+                        currentChapter = header.take(300)
                     } else {
                         currentSubjectName = ensureSubjectTracked(header)
                         currentChapter = ""
@@ -264,7 +268,7 @@ object WeeklyPlanDraftParser {
                 val lhs = workingText.substring(0, colonSplitIdx).trim()
                 val rhs = workingText.substring(colonSplitIdx + 1).trim()
                 if (chapterPrefixRegex.matches(lhs)) {
-                    lineChapter = lhs.take(100)
+                    lineChapter = lhs.take(300)
                     workingText = rhs
                 } else if (!lhs.contains("http", ignoreCase = true)) {
                     lineSubject = ensureSubjectTracked(lhs)
@@ -283,7 +287,7 @@ object WeeklyPlanDraftParser {
             }
 
             val finalSubjectName = ensureSubjectTracked(lineSubject)
-            val cleanTopic = workingText.trim().take(120)
+            val cleanTopic = workingText.trim().take(500)
             if (cleanTopic.isBlank()) return@forEachIndexed
 
             val uncertainty = detectUncertainty(cleanTopic)

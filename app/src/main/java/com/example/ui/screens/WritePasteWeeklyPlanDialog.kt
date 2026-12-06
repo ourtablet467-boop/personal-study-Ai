@@ -848,16 +848,18 @@ private fun ParsedTopicEditCard(
                 onValueChange = { updated ->
                     onUpdate(
                         draft.copy(
-                            topicTitle = updated.take(120),
+                            topicTitle = updated.take(500),
                             isUncertain = updated.trim().length <= 2
                         )
                     )
                 },
                 label = { Text("Topic") },
-                supportingText = if (draft.topicTitle.length >= 90) {
-                    { Text("${draft.topicTitle.length} / 120 chars") }
+                supportingText = if (draft.topicTitle.length >= 380) {
+                    { Text("${draft.topicTitle.length} / 500 chars") }
                 } else null,
-                singleLine = true,
+                singleLine = false,
+                minLines = 1,
+                maxLines = 3,
                 modifier = Modifier.fillMaxWidth()
             )
         }

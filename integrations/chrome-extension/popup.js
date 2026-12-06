@@ -1,18 +1,19 @@
-import { todayDateKey } from "./core_logic.js";
+import { buildFocusShieldUiState, getUserDayBucket, todayDateKey } from "./core_logic.js";
 
 async function render() {
   const cfg = await chrome.storage.local.get([
     "monitoringPaused",
     "focusShieldActive",
     "remoteLeaseActive",
-    "dailyBuckets",
+    "bypassUntilMs",
+    "dailyBucketsByUser",
     "userId",
     "userEmail",
     "lastSyncAtMs",
     "lastNativeBridgeStatus"
   ]);
 
-  const bucket = (cfg.dailyBuckets && cfg.dailyBuckets[todayDateKey()]) || {};
+  const bucket = getUserDayBucket(cfg.dailyBucketsByUser, cfg.userId, todayDateKey());
   let studySec = 0;
   let distractSec = 0;
   for (const item of Object.values(bucket)) {
@@ -27,17 +28,15 @@ async function render() {
   document.getElementById("distractMin").textContent = `${Math.floor(distractSec / 60)}m`;
 
   const shieldBadge = document.getElementById("shieldBadge");
-  const shieldActive = Boolean(cfg.focusShieldActive || cfg.remoteLeaseActive);
-  shieldBadge.textContent = cfg.monitoringPaused
-    ? "Paused"
-    : cfg.remoteLeaseActive
-    ? "Cloud Lease"
-    : cfg.focusShieldActive
-    ? "Shield Armed"
-    : "Standby";
-  shieldBadge.className = `badge ${
-    cfg.monitoringPaused ? "badge-amber" : shieldActive ? "badge-emerald" : "badge-indigo"
-  }`;
+  const uiState = buildFocusShieldUiState({
+    focusShieldActive: Boolean(cfg.focusShieldActive),
+    remoteLeaseActive: Boolean(cfg.remoteLeaseActive),
+    monitoringPaused: Boolean(cfg.monitoringPaused),
+    bypassUntilMs: cfg.bypassUntilMs || 0,
+    nowMs: Date.now()
+  });
+  shieldBadge.textContent = uiState.badgeText;
+  shieldBadge.className = `badge ${uiState.badgeClass}`;
 
   document.getElementById("togglePause").textContent = cfg.monitoringPaused
     ? "Resume Domain Tracking"
@@ -53,7 +52,7 @@ async function render() {
   const bridge = cfg.lastNativeBridgeStatus;
   document.getElementById("bridgeStatus").textContent = bridge?.connected
     ? `Windows Bridge: Connected (${bridge.acked || 0} relayed)`
-    : "Windows Bridge: Standby / optional desktop host not paired";
+    : "Windows Bridge: Part 4.2 desktop host not installed / standby";
 
   document.getElementById("syncStatus").textContent = cfg.lastSyncAtMs
     ? `Last sync: ${new Date(cfg.lastSyncAtMs).toLocaleTimeString()}`

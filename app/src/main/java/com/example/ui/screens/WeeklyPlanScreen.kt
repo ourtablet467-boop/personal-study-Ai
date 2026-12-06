@@ -11,12 +11,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Book
@@ -551,7 +553,7 @@ private fun AddSubjectDialog(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AddTopicDialog(
+internal fun AddTopicDialog(
     subjects: List<StudySubject>,
     defaultDay: DayOfWeekKey,
     onDismiss: () -> Unit,
@@ -564,11 +566,27 @@ private fun AddTopicDialog(
     var selectedDay by remember { mutableStateOf(defaultDay) }
     var minutesSlider by remember { mutableFloatStateOf(30f) }
 
+    val trimmedTopic = topicTitle.trim()
+    val trimmedChapter = chapterTitle.trim()
+    val chapterOverLimit = trimmedChapter.length > 300
+    val topicOverLimit = trimmedTopic.length > 500
+    val blankTopicAttempted = topicTitle.isNotEmpty() && trimmedTopic.isEmpty()
+
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier
+            .fillMaxWidth(0.92f)
+            .widthIn(max = 560.dp),
         title = { Text("Add Chapter & Topic") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 Column {
                     OutlinedButton(
                         onClick = { subjectMenuExpanded = true },
@@ -596,21 +614,66 @@ private fun AddTopicDialog(
 
                 OutlinedTextField(
                     value = chapterTitle,
-                    onValueChange = { if (it.length <= 100) chapterTitle = it },
+                    onValueChange = { chapterTitle = it },
                     label = { Text("Chapter (optional)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    singleLine = false,
+                    minLines = 2,
+                    maxLines = 4,
+                    isError = chapterOverLimit,
+                    supportingText = {
+                        Text(
+                            text = if (chapterOverLimit) {
+                                "Max 300 characters (${trimmedChapter.length}/300)"
+                            } else {
+                                "Supports multi-line chapter notes • ${trimmedChapter.length}/300"
+                            },
+                            color = if (chapterOverLimit) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("add_topic_chapter_input")
                 )
 
                 OutlinedTextField(
                     value = topicTitle,
-                    onValueChange = { if (it.length <= 120) topicTitle = it },
+                    onValueChange = { topicTitle = it },
                     label = { Text("Topic / task title") },
-                    singleLine = true,
+                    singleLine = false,
+                    minLines = 2,
+                    maxLines = 4,
+                    isError = topicOverLimit || blankTopicAttempted,
+                    supportingText = {
+                        Text(
+                            text = when {
+                                topicOverLimit -> "Max 500 characters (${trimmedTopic.length}/500)"
+                                blankTopicAttempted -> "Topic title cannot be blank • ${trimmedTopic.length}/500"
+                                else -> "Full topic description supported • ${trimmedTopic.length}/500"
+                            },
+                            color = if (topicOverLimit || blankTopicAttempted) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("topic_title_input")
                 )
+
+                if (chapterOverLimit || topicOverLimit || blankTopicAttempted) {
+                    Text(
+                        text = when {
+                            topicOverLimit -> "Topic title exceeds 500 characters (${trimmedTopic.length}/500)."
+                            chapterOverLimit -> "Chapter title exceeds 300 characters (${trimmedChapter.length}/300)."
+                            else -> "Please enter a non-blank topic title."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag("topic_validation_error")
+                    )
+                }
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
@@ -643,13 +706,13 @@ private fun AddTopicDialog(
                 onClick = {
                     onConfirm(
                         selectedSubject.id,
-                        chapterTitle.trim(),
-                        topicTitle.trim(),
+                        trimmedChapter,
+                        trimmedTopic,
                         selectedDay,
                         minutesSlider.roundToInt().coerceIn(5, 480)
                     )
                 },
-                enabled = topicTitle.trim().isNotEmpty(),
+                enabled = trimmedTopic.isNotEmpty() && !chapterOverLimit && !topicOverLimit,
                 modifier = Modifier.testTag("confirm_add_topic_button")
             ) {
                 Text("Add Topic")

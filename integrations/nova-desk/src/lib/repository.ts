@@ -20,7 +20,8 @@ import { getFirebaseClients, getLocalDeviceId, getLocalDeviceName } from './fire
 import {
   computeLeaseLiveElapsedSeconds,
   FOCUS_LEASE_TTL_MS,
-  isLeaseHeldByOtherDevice,
+  isLeaseConflict,
+  isLeaseExpired,
   isLeaseTerminal
 } from './focusLease';
 import {
@@ -50,6 +51,17 @@ import { starterSampleRivals } from './pseudoRivalEngine';
 const FOCUS_LEASE_DOC_ID = 'active';
 const DESK_APP_VERSION = '1.0.0-desk';
 const DEVICE_SCHEMA_VERSION = 2;
+
+export interface TxDocSnap {
+  exists: () => boolean;
+  data: () => Record<string, unknown> | undefined;
+}
+
+export interface TxAdapter<Ref> {
+  get: (ref: Ref) => Promise<TxDocSnap>;
+  set: (ref: Ref, data: Record<string, unknown>, options?: { merge?: boolean }) => void;
+  update: (ref: Ref, data: Record<string, unknown>) => void;
+}
 
 export function isNetworkOfflineError(err: unknown): boolean {
   const code = String((err as { code?: string })?.code ?? '').toLowerCase();
@@ -582,6 +594,65 @@ export type DeskFocusLeaseResult =
   | { kind: 'OFFLINE'; reason: string }
   | { kind: 'ERROR'; message: string };
 
+export async function executeAcquireDeskFocusLeaseTx<Ref>(
+  tx: TxAdapter<Ref>,
+  leaseRef: Ref,
+  params: {
+    userId: string;
+    sessionId: string;
+    subjectId: string;
+    subjectName: string;
+    topicTitle: string;
+    targetMinutes: number;
+    startedEpochMs?: number;
+  },
+  ctx: {
+    deviceId: string;
+    deviceName: string;
+    nowMs?: number;
+    serverTs?: () => unknown;
+  }
+): Promise<DeskFocusLeaseResult> {
+  const snap = await tx.get(leaseRef);
+  const nowMs = ctx.nowMs ?? Date.now();
+  const existing = snap.exists() ? (snap.data() as unknown as FocusSessionLease) : null;
+  if (existing && isLeaseConflict(existing, ctx.deviceId, params.sessionId, nowMs)) {
+    return { kind: 'CONFLICT', activeLease: existing };
+  }
+  const nextVersion = snap.exists() ? Math.max(1, Number(existing?.transferVersion ?? 1)) + 1 : 1;
+  const expiresAt = nowMs + FOCUS_LEASE_TTL_MS;
+  const tsFn = ctx.serverTs ?? serverTimestamp;
+  const payload = {
+    userId: params.userId,
+    sessionId: params.sessionId.slice(0, 120),
+    subjectId: (params.subjectId || 'general_focus').slice(0, 120),
+    subjectName: (params.subjectName.trim() || 'Focused Study').slice(0, 80),
+    topicTitle: params.topicTitle.trim().slice(0, 120),
+    targetMinutes: Math.min(360, Math.max(1, Math.trunc(params.targetMinutes))),
+    status: 'ACTIVE' as FocusSessionStatus,
+    source: 'NOVA_DESK' as const,
+    accumulatedSeconds: 0,
+    distractionMinutes: 0,
+    startedEpochMs: params.startedEpochMs ?? nowMs,
+    ownerDeviceId: ctx.deviceId,
+    ownerPlatform: 'WEB_DESK' as DevicePlatform,
+    ownerDeviceName: ctx.deviceName,
+    lastHeartbeatAt: nowMs,
+    leaseExpiresAt: expiresAt,
+    transferVersion: nextVersion,
+    ...(snap.exists() ? {} : { createdAt: tsFn() }),
+    updatedAt: tsFn()
+  };
+  tx.set(leaseRef, payload, { merge: snap.exists() });
+  return {
+    kind: 'ACQUIRED',
+    lease: {
+      ...payload,
+      id: FOCUS_LEASE_DOC_ID
+    }
+  };
+}
+
 export async function acquireDeskFocusLease(params: {
   userId: string;
   sessionId: string;
@@ -599,51 +670,75 @@ export async function acquireDeskFocusLease(params: {
   const leaseRef = doc(db, 'users', params.userId, 'focusLeases', FOCUS_LEASE_DOC_ID);
 
   try {
-    return await runTransaction(db, async (tx) => {
-      const snap = await tx.get(leaseRef);
-      const nowMs = Date.now();
-      const existing = snap.exists() ? (snap.data() as FocusSessionLease) : null;
-      if (existing && isLeaseHeldByOtherDevice(existing, deviceId, nowMs)) {
-        return { kind: 'CONFLICT', activeLease: existing };
-      }
-      const nextVersion = snap.exists() ? Math.max(1, Number(existing?.transferVersion ?? 1)) + 1 : 1;
-      const expiresAt = nowMs + FOCUS_LEASE_TTL_MS;
-      const payload = {
-        userId: params.userId,
-        sessionId: params.sessionId.slice(0, 120),
-        subjectId: (params.subjectId || 'general_focus').slice(0, 120),
-        subjectName: (params.subjectName.trim() || 'Focused Study').slice(0, 80),
-        topicTitle: params.topicTitle.trim().slice(0, 120),
-        targetMinutes: Math.min(360, Math.max(1, Math.trunc(params.targetMinutes))),
-        status: 'ACTIVE' as FocusSessionStatus,
-        source: 'NOVA_DESK' as const,
-        accumulatedSeconds: 0,
-        distractionMinutes: 0,
-        startedEpochMs: params.startedEpochMs ?? nowMs,
-        ownerDeviceId: deviceId,
-        ownerPlatform: 'WEB_DESK' as DevicePlatform,
-        ownerDeviceName: deviceName,
-        lastHeartbeatAt: nowMs,
-        leaseExpiresAt: expiresAt,
-        transferVersion: nextVersion,
-        ...(snap.exists() ? {} : { createdAt: serverTimestamp() }),
-        updatedAt: serverTimestamp()
-      };
-      tx.set(leaseRef, payload, { merge: snap.exists() });
-      return {
-        kind: 'ACQUIRED',
-        lease: {
-          ...payload,
-          id: FOCUS_LEASE_DOC_ID
-        }
-      };
-    });
+    return await runTransaction(db, (tx) =>
+      executeAcquireDeskFocusLeaseTx(tx as unknown as TxAdapter<typeof leaseRef>, leaseRef, params, {
+        deviceId,
+        deviceName
+      })
+    );
   } catch (err) {
     if (isNetworkOfflineError(err)) {
       return { kind: 'OFFLINE', reason: 'Network unavailable.' };
     }
     return { kind: 'ERROR', message: (err as Error).message || 'Could not start focus lease.' };
   }
+}
+
+export async function executeTransferFocusLeaseTx<Ref>(
+  tx: TxAdapter<Ref>,
+  leaseRef: Ref,
+  params: {
+    expectedSessionId: string;
+    expectedVersion: number;
+  },
+  ctx: {
+    deviceId: string;
+    deviceName: string;
+    nowMs?: number;
+    serverTs?: () => unknown;
+  }
+): Promise<DeskFocusLeaseResult> {
+  const snap = await tx.get(leaseRef);
+  if (!snap.exists()) {
+    return { kind: 'ERROR', message: 'No active focus session found to transfer.' };
+  }
+  const existing = { ...(snap.data() as unknown as FocusSessionLease), id: FOCUS_LEASE_DOC_ID };
+  if (existing.sessionId !== params.expectedSessionId || isLeaseTerminal(existing)) {
+    return { kind: 'ERROR', message: 'The active session has already ended.' };
+  }
+  if (existing.transferVersion !== params.expectedVersion) {
+    return { kind: 'CONFLICT', activeLease: existing };
+  }
+  const nowMs = ctx.nowMs ?? Date.now();
+  const tsFn = ctx.serverTs ?? serverTimestamp;
+  const liveAccumulated = computeLeaseLiveElapsedSeconds(existing, nowMs);
+  const nextVersion = existing.transferVersion + 1;
+  const expiresAt = nowMs + FOCUS_LEASE_TTL_MS;
+
+  tx.update(leaseRef, {
+    ownerDeviceId: ctx.deviceId,
+    ownerPlatform: 'WEB_DESK',
+    ownerDeviceName: ctx.deviceName,
+    accumulatedSeconds: liveAccumulated,
+    lastHeartbeatAt: nowMs,
+    leaseExpiresAt: expiresAt,
+    transferVersion: nextVersion,
+    updatedAt: tsFn()
+  });
+
+  return {
+    kind: 'ACQUIRED',
+    lease: {
+      ...existing,
+      ownerDeviceId: ctx.deviceId,
+      ownerPlatform: 'WEB_DESK',
+      ownerDeviceName: ctx.deviceName,
+      accumulatedSeconds: liveAccumulated,
+      lastHeartbeatAt: nowMs,
+      leaseExpiresAt: expiresAt,
+      transferVersion: nextVersion
+    }
+  };
 }
 
 export async function transferFocusLeaseToDesk(params: {
@@ -659,54 +754,57 @@ export async function transferFocusLeaseToDesk(params: {
   const leaseRef = doc(db, 'users', params.userId, 'focusLeases', FOCUS_LEASE_DOC_ID);
 
   try {
-    return await runTransaction(db, async (tx) => {
-      const snap = await tx.get(leaseRef);
-      if (!snap.exists()) {
-        return { kind: 'ERROR', message: 'No active focus session found to transfer.' };
-      }
-      const existing = { ...(snap.data() as FocusSessionLease), id: snap.id };
-      if (existing.sessionId !== params.expectedSessionId || isLeaseTerminal(existing)) {
-        return { kind: 'ERROR', message: 'The active session has already ended.' };
-      }
-      if (existing.transferVersion !== params.expectedVersion) {
-        return { kind: 'CONFLICT', activeLease: existing };
-      }
-      const nowMs = Date.now();
-      const liveAccumulated = computeLeaseLiveElapsedSeconds(existing, nowMs);
-      const nextVersion = existing.transferVersion + 1;
-      const expiresAt = nowMs + FOCUS_LEASE_TTL_MS;
-
-      tx.update(leaseRef, {
-        ownerDeviceId: deviceId,
-        ownerPlatform: 'WEB_DESK',
-        ownerDeviceName: deviceName,
-        accumulatedSeconds: liveAccumulated,
-        lastHeartbeatAt: nowMs,
-        leaseExpiresAt: expiresAt,
-        transferVersion: nextVersion,
-        updatedAt: serverTimestamp()
-      });
-
-      return {
-        kind: 'ACQUIRED',
-        lease: {
-          ...existing,
-          ownerDeviceId: deviceId,
-          ownerPlatform: 'WEB_DESK',
-          ownerDeviceName: deviceName,
-          accumulatedSeconds: liveAccumulated,
-          lastHeartbeatAt: nowMs,
-          leaseExpiresAt: expiresAt,
-          transferVersion: nextVersion
-        }
-      };
-    });
+    return await runTransaction(db, (tx) =>
+      executeTransferFocusLeaseTx(tx as unknown as TxAdapter<typeof leaseRef>, leaseRef, params, {
+        deviceId,
+        deviceName
+      })
+    );
   } catch (err) {
     if (isNetworkOfflineError(err)) {
       return { kind: 'OFFLINE', reason: 'Offline — transfer requires network connection.' };
     }
     return { kind: 'ERROR', message: (err as Error).message || 'Transfer failed.' };
   }
+}
+
+export async function executeHeartbeatDeskFocusLeaseTx<Ref>(
+  tx: TxAdapter<Ref>,
+  leaseRef: Ref,
+  params: {
+    sessionId: string;
+    status: 'ACTIVE' | 'PAUSED';
+    accumulatedSeconds: number;
+    distractionMinutes: number;
+  },
+  ctx: {
+    deviceId: string;
+    nowMs?: number;
+    serverTs?: () => unknown;
+  }
+): Promise<boolean> {
+  const snap = await tx.get(leaseRef);
+  if (!snap.exists()) return false;
+  const existing = snap.data() as unknown as FocusSessionLease;
+  const nowMs = ctx.nowMs ?? Date.now();
+  if (
+    existing.sessionId !== params.sessionId ||
+    existing.ownerDeviceId !== ctx.deviceId ||
+    isLeaseTerminal(existing) ||
+    isLeaseExpired(existing, nowMs)
+  ) {
+    return false;
+  }
+  const tsFn = ctx.serverTs ?? serverTimestamp;
+  tx.update(leaseRef, {
+    status: params.status,
+    accumulatedSeconds: Math.min(43200, Math.max(0, Math.trunc(params.accumulatedSeconds))),
+    distractionMinutes: Math.min(360, Math.max(0, Math.trunc(params.distractionMinutes))),
+    lastHeartbeatAt: nowMs,
+    leaseExpiresAt: nowMs + FOCUS_LEASE_TTL_MS,
+    updatedAt: tsFn()
+  });
+  return true;
 }
 
 export async function heartbeatDeskFocusLease(params: {
@@ -723,22 +821,103 @@ export async function heartbeatDeskFocusLease(params: {
   const leaseRef = doc(db, 'users', params.userId, 'focusLeases', FOCUS_LEASE_DOC_ID);
 
   await runTransaction(db, async (tx) => {
-    const snap = await tx.get(leaseRef);
-    if (!snap.exists()) return;
-    const existing = snap.data() as FocusSessionLease;
-    if (existing.sessionId !== params.sessionId || existing.ownerDeviceId !== deviceId || isLeaseTerminal(existing)) {
-      return;
-    }
-    const nowMs = Date.now();
-    tx.update(leaseRef, {
-      status: params.status,
-      accumulatedSeconds: Math.min(43200, Math.max(0, Math.trunc(params.accumulatedSeconds))),
-      distractionMinutes: Math.min(360, Math.max(0, Math.trunc(params.distractionMinutes))),
-      lastHeartbeatAt: nowMs,
-      leaseExpiresAt: nowMs + FOCUS_LEASE_TTL_MS,
-      updatedAt: serverTimestamp()
-    });
+    await executeHeartbeatDeskFocusLeaseTx(
+      tx as unknown as TxAdapter<typeof leaseRef>,
+      leaseRef,
+      params,
+      { deviceId }
+    );
   });
+}
+
+export async function executeCompleteOrReleaseLeaseTx<Ref>(
+  tx: TxAdapter<Ref>,
+  refs: {
+    leaseRef: Ref;
+    logRef: Ref;
+    userRef: Ref;
+  },
+  params: {
+    userId: string;
+    sessionId: string;
+    subjectId: string;
+    subjectName: string;
+    topicTitle: string;
+    dateKey: string;
+    durationSeconds: number;
+    distractionMinutes: number;
+    finalStatus: FocusSessionStatus;
+    focusOutcome: FocusOutcome;
+    reflectionNote: string;
+    awardXp?: boolean;
+  },
+  ctx: {
+    deviceId: string;
+    nowMs?: number;
+    serverTs?: () => unknown;
+    incrementFn?: (delta: number) => unknown;
+  }
+): Promise<{ logWritten: boolean; xpAwarded: number }> {
+  // Phase 1: Execute ALL Firestore transaction reads BEFORE any writes.
+  const leaseSnap = await tx.get(refs.leaseRef);
+  const shouldWriteLog = params.finalStatus !== 'CANCELLED' && params.durationSeconds >= 5;
+  const logSnap = shouldWriteLog ? await tx.get(refs.logRef) : null;
+
+  // Phase 2: Execute writes only after all reads have completed.
+  const nowMs = ctx.nowMs ?? Date.now();
+  const tsFn = ctx.serverTs ?? serverTimestamp;
+  const incFn = ctx.incrementFn ?? increment;
+
+  if (leaseSnap.exists()) {
+    const existing = leaseSnap.data() as unknown as FocusSessionLease;
+    if (
+      existing.sessionId === params.sessionId &&
+      existing.ownerDeviceId === ctx.deviceId &&
+      !isLeaseTerminal(existing)
+    ) {
+      tx.update(refs.leaseRef, {
+        status: params.finalStatus,
+        accumulatedSeconds: Math.min(43200, Math.max(0, Math.trunc(params.durationSeconds))),
+        distractionMinutes: Math.min(360, Math.max(0, Math.trunc(params.distractionMinutes))),
+        lastHeartbeatAt: nowMs,
+        leaseExpiresAt: nowMs,
+        updatedAt: tsFn()
+      });
+    }
+  }
+
+  if (shouldWriteLog && logSnap && !logSnap.exists()) {
+    const mins = Math.min(720, Math.max(0, Math.round(params.durationSeconds / 60)));
+    tx.set(refs.logRef, {
+      userId: params.userId,
+      subjectId: (params.subjectId || 'general_focus').slice(0, 120),
+      subjectName: (params.subjectName.trim() || 'Focused Study').slice(0, 80),
+      topicTitle: params.topicTitle.trim().slice(0, 120),
+      dateKey: params.dateKey,
+      studiedMinutes: mins,
+      distractionMinutes: Math.min(360, Math.max(0, Math.trunc(params.distractionMinutes))),
+      focusOutcome: params.focusOutcome,
+      reflectionNote: params.reflectionNote.trim().slice(0, 300),
+      durationSeconds: Math.min(43200, Math.max(0, Math.trunc(params.durationSeconds))),
+      source: 'FOCUS_TIMER',
+      status: params.finalStatus,
+      sessionId: params.sessionId.slice(0, 120),
+      deviceId: ctx.deviceId,
+      createdAt: tsFn(),
+      updatedAt: tsFn()
+    });
+    if (params.awardXp !== false && mins > 0) {
+      const xpDelta = mins * 2 + (params.focusOutcome === 'COMPLETED' ? 15 : 0);
+      tx.update(refs.userRef, {
+        xpPoints: incFn(xpDelta),
+        updatedAt: tsFn()
+      });
+      return { logWritten: true, xpAwarded: xpDelta };
+    }
+    return { logWritten: true, xpAwarded: 0 };
+  }
+
+  return { logWritten: false, xpAwarded: 0 };
 }
 
 export async function completeOrReleaseDeskFocusSession(params: {
@@ -760,56 +939,16 @@ export async function completeOrReleaseDeskFocusSession(params: {
   const { db } = clients;
   const deviceId = getLocalDeviceId();
   const leaseRef = doc(db, 'users', params.userId, 'focusLeases', FOCUS_LEASE_DOC_ID);
+  const logRef = doc(db, 'users', params.userId, 'studyLogs', params.sessionId.slice(0, 120));
+  const userRef = doc(db, 'users', params.userId);
 
   await runTransaction(db, async (tx) => {
-    const snap = await tx.get(leaseRef);
-    if (snap.exists()) {
-      const existing = snap.data() as FocusSessionLease;
-      if (existing.sessionId === params.sessionId && existing.ownerDeviceId === deviceId) {
-        const nowMs = Date.now();
-        tx.update(leaseRef, {
-          status: params.finalStatus,
-          accumulatedSeconds: Math.min(43200, Math.max(0, Math.trunc(params.durationSeconds))),
-          distractionMinutes: Math.min(360, Math.max(0, Math.trunc(params.distractionMinutes))),
-          lastHeartbeatAt: nowMs,
-          leaseExpiresAt: nowMs,
-          updatedAt: serverTimestamp()
-        });
-      }
-    }
-
-    if (params.finalStatus !== 'CANCELLED' && params.durationSeconds >= 5) {
-      const logRef = doc(db, 'users', params.userId, 'studyLogs', params.sessionId.slice(0, 120));
-      const logSnap = await tx.get(logRef);
-      const mins = Math.min(720, Math.max(0, Math.round(params.durationSeconds / 60)));
-      if (!logSnap.exists()) {
-        tx.set(logRef, {
-          userId: params.userId,
-          subjectId: (params.subjectId || 'general_focus').slice(0, 120),
-          subjectName: (params.subjectName.trim() || 'Focused Study').slice(0, 80),
-          topicTitle: params.topicTitle.trim().slice(0, 120),
-          dateKey: params.dateKey,
-          studiedMinutes: mins,
-          distractionMinutes: Math.min(360, Math.max(0, Math.trunc(params.distractionMinutes))),
-          focusOutcome: params.focusOutcome,
-          reflectionNote: params.reflectionNote.trim().slice(0, 300),
-          durationSeconds: Math.min(43200, Math.max(0, Math.trunc(params.durationSeconds))),
-          source: 'FOCUS_TIMER',
-          status: params.finalStatus,
-          sessionId: params.sessionId.slice(0, 120),
-          deviceId,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp()
-        });
-        if (params.awardXp !== false && mins > 0) {
-          const xpDelta = mins * 2 + (params.focusOutcome === 'COMPLETED' ? 15 : 0);
-          tx.update(doc(db, 'users', params.userId), {
-            xpPoints: increment(xpDelta),
-            updatedAt: serverTimestamp()
-          });
-        }
-      }
-    }
+    await executeCompleteOrReleaseLeaseTx(
+      tx as unknown as TxAdapter<typeof leaseRef>,
+      { leaseRef, logRef, userRef },
+      params,
+      { deviceId }
+    );
   });
 }
 
@@ -905,8 +1044,8 @@ export async function addStudyTopic(params: {
   await setDoc(ref, {
     userId: params.userId,
     subjectId: params.subjectId,
-    chapterTitle: params.chapterTitle.trim().slice(0, 100),
-    topicTitle: params.topicTitle.trim().slice(0, 120),
+    chapterTitle: params.chapterTitle.trim().slice(0, 300),
+    topicTitle: params.topicTitle.trim().slice(0, 500),
     dayOfWeek: params.dayOfWeek,
     estimatedMinutes: Math.min(480, Math.max(5, Math.trunc(params.estimatedMinutes))),
     completed: false,

@@ -2,6 +2,8 @@ package com.example
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
@@ -12,6 +14,7 @@ import com.example.model.StudyTopic
 import com.example.planner.WeeklyPlanDraftParser
 import com.example.planner.WeeklyPlanDraftStore
 import com.example.planner.WeeklyPlanParserConfig
+import com.example.ui.screens.AddTopicDialog
 import com.example.ui.screens.WritePasteWeeklyPlanDialog
 import com.example.ui.theme.SproutTheme
 import kotlinx.coroutines.runBlocking
@@ -150,5 +153,75 @@ class WeeklyPlanPasteAndParserTest {
 
         composeTestRule.onNodeWithTag("queued_plan_parts_banner").assertIsDisplayed()
         composeTestRule.onNodeWithTag("load_next_queued_plan_button").assertIsDisplayed()
+    }
+
+    @Test
+    fun `parser preserves 250 char topics and 200 char chapters without 120 char clipping`() {
+        val longChapter = "Chapter 7: " + "Thermodynamics and Carnot Cycle Analysis ".repeat(4) + "Extended"
+        val longTopic = "Solve all conceptual derivations and numerical board questions on entropy change across adiabatic, isothermal, and isobaric transitions " +
+            "including past HSC 2019-2025 selective problems and error-check notebook summary notes"
+        assertTrue(longChapter.length in 150..300)
+        assertTrue(longTopic.length in 200..500)
+
+        val raw = """
+            Physics:
+            $longChapter:
+            - $longTopic 60m (Mon)
+        """.trimIndent()
+
+        val parsed = WeeklyPlanDraftParser.parse(
+            rawText = raw,
+            existingSubjects = listOf(StudySubject(id = "phy", name = "Physics")),
+            existingTopics = emptyList(),
+            defaultDay = DayOfWeekKey.SAT
+        )
+
+        assertEquals(1, parsed.topics.size)
+        assertEquals(longTopic, parsed.topics.first().topicTitle)
+        assertEquals(longChapter, parsed.topics.first().chapterTitle)
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w411dp-h920dp")
+    fun `add topic dialog supports multiline 250 char topic and shows validation over 500 chars`() {
+        composeTestRule.mainClock.autoAdvance = false
+        var savedChapter = ""
+        var savedTopic = ""
+        val longChapter = "Chapter 4: ".plus("Wave Optics & Interference ".repeat(7)).trim()
+        val longTopic = "Derive Young double slit fringe width formula,\ncomplete 25 numerical problems from standard board papers, and review intensity ratio edge cases carefully."
+        assertTrue(longChapter.length in 160..300)
+        assertTrue(longTopic.length in 150..500)
+
+        composeTestRule.setContent {
+            SproutTheme {
+                AddTopicDialog(
+                    subjects = listOf(StudySubject(id = "phy", name = "Physics")),
+                    defaultDay = DayOfWeekKey.MON,
+                    onDismiss = {},
+                    onConfirm = { _, chapter, topic, _, _ ->
+                        savedChapter = chapter
+                        savedTopic = topic
+                    }
+                )
+            }
+        }
+        composeTestRule.mainClock.advanceTimeBy(150L)
+
+        // Over 500 chars shows validation error and disables confirm
+        val tooLong = "x".repeat(505)
+        composeTestRule.onNodeWithTag("topic_title_input").performTextReplacement(tooLong)
+        composeTestRule.mainClock.advanceTimeBy(100L)
+        composeTestRule.onNodeWithTag("topic_validation_error").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("confirm_add_topic_button").assertIsNotEnabled()
+
+        // Valid 150+ char multiline chapter and topic succeeds without clipping
+        composeTestRule.onNodeWithTag("add_topic_chapter_input").performTextReplacement(longChapter)
+        composeTestRule.onNodeWithTag("topic_title_input").performTextReplacement(longTopic)
+        composeTestRule.mainClock.advanceTimeBy(100L)
+        composeTestRule.onNodeWithTag("confirm_add_topic_button").assertIsEnabled().performClick()
+        composeTestRule.mainClock.advanceTimeBy(100L)
+
+        assertEquals(longChapter, savedChapter)
+        assertEquals(longTopic, savedTopic)
     }
 }

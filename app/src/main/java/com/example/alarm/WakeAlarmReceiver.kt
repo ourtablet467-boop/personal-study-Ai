@@ -115,13 +115,10 @@ class WakeAlarmReceiver : BroadcastReceiver() {
             val triggerEpochMs = System.currentTimeMillis()
             val msgItem = WakeAlarmMessages.resolveAlarmMessageOffline(updated)
 
-            WakeAlarmPlaybackController.startAlert(
+            WakeAlarmPlaybackController.onAlarmTriggered(
                 context = context,
-                track = updated.musicTrack,
-                volumePercent = updated.musicVolumePercent,
-                musicEnabled = updated.musicEnabled,
-                vibrationEnabled = updated.vibrationEnabled,
-                isAlertRingMode = true
+                triggerEpochMs = triggerEpochMs,
+                config = updated
             )
 
             ensureChannel(context)

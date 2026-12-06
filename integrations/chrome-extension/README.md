@@ -13,7 +13,7 @@ Tracks active focused tab hostnames, enforces declarative main-frame Focus Shiel
 1. Open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, click **Load unpacked**, and select `integrations/chrome-extension/`.
 2. Open **Extension Options**, copy the shown Chromium Redirect URI (`https://<extension-id>.chromiumapp.org/`) into an OAuth Web Client ID in Google Cloud Console (`gen-lang-client-0652941312`).
 3. Enter your Firebase Web API Key and OAuth Client ID once under **One-Time Firebase Web Key & OAuth Client Setup**, then click **Sign In with Google**.
-4. Optional Windows Companion relay: run `integrations/windows-agent/install_nova_companion.ps1` with your extension ID so `com.nova.local_bridge` syncs Windows desktop telemetry securely.
+4. Optional Windows Companion relay (`com.nova.local_bridge`): reserved for the upcoming Part 4.2 Windows desktop companion release (the extension works independently without it).
 
 ## Tests
 ```bash

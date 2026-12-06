@@ -60,6 +60,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -138,6 +139,10 @@ class WakeAlarmActivity : ComponentActivity() {
         val initialStyle = intent?.getStringExtra(EXTRA_MESSAGE_STYLE).orEmpty().ifBlank { config.style.label }
         val hasLightSensor = WakeLightSensorReader.hasAmbientLightSensor(this)
 
+        if (!isPreview) {
+            WakeAlarmPlaybackController.ensureActivitySynced(this, triggerEpochMs, config)
+        }
+
         setContent {
             val isBangla = config.language == AppLanguage.BN
             SproutTheme(darkTheme = true, isBangla = isBangla) {
@@ -152,17 +157,19 @@ class WakeAlarmActivity : ComponentActivity() {
                     hasLightSensor = hasLightSensor,
                     routineStore = routineStore,
                     onSilenceToggle = { silenced ->
-                        if (silenced) {
-                            WakeAlarmPlaybackController.stopAll(this)
+                        if (isPreview) {
+                            if (silenced) {
+                                WakeAlarmPlaybackController.stopPreviewAudio()
+                            } else {
+                                WakeAlarmPlaybackController.startPreviewAudio(
+                                    context = this,
+                                    track = config.musicTrack,
+                                    volumePercent = config.musicVolumePercent,
+                                    musicEnabled = config.musicEnabled
+                                )
+                            }
                         } else {
-                            WakeAlarmPlaybackController.startAlert(
-                                context = this,
-                                track = config.musicTrack,
-                                volumePercent = config.musicVolumePercent,
-                                musicEnabled = config.musicEnabled,
-                                vibrationEnabled = config.vibrationEnabled && !isPreview,
-                                isAlertRingMode = !isPreview
-                            )
+                            WakeAlarmPlaybackController.setMuted(this, silenced, config)
                         }
                     },
                     onSnooze = {
@@ -204,7 +211,11 @@ class WakeAlarmActivity : ComponentActivity() {
                         finish()
                     },
                     onRoutineCompleted = {
-                        WakeAlarmPlaybackController.stopAll(this)
+                        if (isPreview) {
+                            WakeAlarmPlaybackController.stopPreviewAudio()
+                        } else {
+                            WakeAlarmPlaybackController.completeRoutine(this)
+                        }
                         WakeAlarmScheduler.dismissActiveNotification(this)
                         routineStore.clear()
                         if (!isPreview) {
@@ -250,7 +261,12 @@ class WakeAlarmActivity : ComponentActivity() {
 
     override fun onDestroy() {
         if (isFinishing) {
-            WakeAlarmPlaybackController.stopAll(this)
+            val isPreview = intent?.getBooleanExtra(EXTRA_IS_PREVIEW, false) ?: false
+            if (isPreview) {
+                WakeAlarmPlaybackController.stopPreviewAudio()
+            } else {
+                WakeAlarmPlaybackController.stopAll(this)
+            }
         }
         super.onDestroy()
     }
@@ -280,7 +296,11 @@ fun WakeAlarmScreen(
     val scope = rememberCoroutineScope()
 
     val isBangla = config.language == AppLanguage.BN
-    var audioSilenced by remember { mutableStateOf(false) }
+    var audioSilenced by rememberSaveable(triggerEpochMs, isPreview) {
+        mutableStateOf(
+            if (isPreview) false else WakeAlarmPlaybackController.isMutedForTrigger(triggerEpochMs)
+        )
+    }
 
     val tracker = remember(config.lightThresholdLux, config.lightRoutineMinutes, hasLightSensor, triggerEpochMs) {
         LightConfirmationTracker(
@@ -297,23 +317,30 @@ fun WakeAlarmScreen(
         }
     }
 
-    var routineStarted by remember { mutableStateOf(!config.lightRoutineEnabled || tracker.snapshot().confirmedElapsedMs > 0L) }
+    var routineStarted by rememberSaveable(triggerEpochMs, isPreview) {
+        mutableStateOf(!config.lightRoutineEnabled || tracker.snapshot().confirmedElapsedMs > 0L)
+    }
     var routineSnapshot by remember(tracker) { mutableStateOf(tracker.snapshot()) }
     var previewCompletedOverride by remember { mutableStateOf(false) }
 
     val isMorningCompleted = (config.lightRoutineEnabled && routineSnapshot.completed) || previewCompletedOverride
 
-    // Start preview sound cleanly when preview launches
+    // Start preview sound cleanly via isolated preview synthesizer when preview launches
     LaunchedEffect(isPreview, config.musicEnabled, config.musicTrack, config.musicVolumePercent) {
         if (isPreview && config.musicEnabled && !audioSilenced) {
-            WakeAlarmPlaybackController.startAlert(
+            WakeAlarmPlaybackController.startPreviewAudio(
                 context = context,
                 track = config.musicTrack,
                 volumePercent = config.musicVolumePercent,
-                musicEnabled = true,
-                vibrationEnabled = false,
-                isAlertRingMode = false
+                musicEnabled = true
             )
+        }
+    }
+
+    // Transition live alarm into gentle light-routine ambience once routine starts
+    LaunchedEffect(isPreview, routineStarted, config.lightRoutineEnabled, isMorningCompleted) {
+        if (!isPreview && config.lightRoutineEnabled && routineStarted && !isMorningCompleted) {
+            WakeAlarmPlaybackController.transitionToLightAmbience(context, triggerEpochMs, config)
         }
     }
 
@@ -330,6 +357,15 @@ fun WakeAlarmScreen(
         var sensorJob: Job? = null
         var tickJob: Job? = null
 
+        fun syncAudioWithLightSnapshot(next: LightRoutineSnapshot) {
+            if (isPreview) return
+            if (next.alarmRetriggeredByDarkness) {
+                WakeAlarmPlaybackController.onDarknessRetrigger(context, triggerEpochMs, config)
+            } else if (next.isLightBrightEnough && WakeAlarmPlaybackController.currentPhase == WakeAudioPhase.DARKNESS_REMINDER) {
+                WakeAlarmPlaybackController.transitionToLightAmbience(context, triggerEpochMs, config)
+            }
+        }
+
         fun startMonitoring() {
             if (!config.lightRoutineEnabled || !routineStarted || isMorningCompleted) return
             tracker.onMonitoringResumed(System.currentTimeMillis())
@@ -338,6 +374,7 @@ fun WakeAlarmScreen(
                     WakeLightSensorReader.observeLux(context).collect { lux ->
                         val next = tracker.onLuxSample(lux, System.currentTimeMillis())
                         routineSnapshot = next
+                        syncAudioWithLightSnapshot(next)
                     }
                 }
             }
@@ -347,16 +384,7 @@ fun WakeAlarmScreen(
                         delay(1_000L)
                         val next = tracker.onTimerTick(System.currentTimeMillis())
                         routineSnapshot = next
-                        if (next.alarmRetriggeredByDarkness && !audioSilenced) {
-                            WakeAlarmPlaybackController.startAlert(
-                                context = context,
-                                track = config.musicTrack,
-                                volumePercent = config.musicVolumePercent,
-                                musicEnabled = config.musicEnabled,
-                                vibrationEnabled = config.vibrationEnabled && !isPreview,
-                                isAlertRingMode = !isPreview
-                            )
-                        }
+                        syncAudioWithLightSnapshot(next)
                     }
                 }
             }

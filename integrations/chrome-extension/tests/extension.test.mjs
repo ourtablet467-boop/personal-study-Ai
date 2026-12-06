@@ -4,10 +4,15 @@ import {
   buildDeviceRegistrationDoc,
   buildDnrDynamicRules,
   buildFirestoreActivityEventDoc,
+  buildFocusShieldUiState,
   capSegmentElapsedSeconds,
   classifyDomain,
   extractHostname,
-  syncWindowsNativeBridge
+  flushActiveSegmentState,
+  getUserDayBucket,
+  shouldEnforceFocusShield,
+  syncWindowsNativeBridge,
+  validateTokenRefreshIdentity
 } from "../core_logic.js";
 
 describe("NOVA Chrome Extension Core Logic", () => {
@@ -15,6 +20,16 @@ describe("NOVA Chrome Extension Core Logic", () => {
     assert.equal(extractHostname("https://www.khanacademy.org/math"), "khanacademy.org");
     assert.equal(extractHostname("chrome://extensions"), null);
     assert.equal(extractHostname("file:///tmp/test.html"), null);
+  });
+
+  it("handles epoch-zero, valid intervals, and malformed/negative numeric timestamps safely", () => {
+    assert.equal(capSegmentElapsedSeconds(0, 60_000), 60);
+    assert.equal(capSegmentElapsedSeconds(0, 3_600_000), 300); // capped at 5 min
+    assert.equal(capSegmentElapsedSeconds(1000, 4000), 0); // < 5s ignored
+    assert.equal(capSegmentElapsedSeconds(-10, 60_000), 0); // negative start rejected
+    assert.equal(capSegmentElapsedSeconds(NaN, 60_000), 0);
+    assert.equal(capSegmentElapsedSeconds(10_000, Infinity), 0);
+    assert.equal(capSegmentElapsedSeconds(60_000, 30_000), 0); // now < start
   });
 
   it("keeps youtube.com neutral and unblocked by default unless user overrides", () => {
@@ -42,28 +57,129 @@ describe("NOVA Chrome Extension Core Logic", () => {
     assert.equal(customYt.shieldBlocked, true);
   });
 
-  it("clears DNR blocking rules during active 2-minute bypass or when paused", () => {
+  it("separates Focus Shield preference from remote Focus Lease, bypass, and monitoring pause", () => {
     const now = 1_764_900_000_000;
-    const bypassed = buildDnrDynamicRules({
+
+    // 1. Remote lease active + local focusShieldActive = false -> MUST NOT block
+    assert.equal(
+      shouldEnforceFocusShield({
+        focusShieldActive: false,
+        monitoringPaused: false,
+        bypassUntilMs: 0,
+        nowMs: now
+      }),
+      false
+    );
+    const leaseOnlyState = buildFocusShieldUiState({
+      focusShieldActive: false,
+      remoteLeaseActive: true,
+      monitoringPaused: false,
+      bypassUntilMs: 0,
+      nowMs: now
+    });
+    assert.equal(leaseOnlyState.enforcing, false);
+    assert.equal(leaseOnlyState.badgeText, "Standby (Cloud Lease, Shield Off)");
+
+    // 2. focusShieldActive = true + not paused + no bypass -> blocks
+    assert.equal(
+      shouldEnforceFocusShield({
+        focusShieldActive: true,
+        monitoringPaused: false,
+        bypassUntilMs: 0,
+        nowMs: now
+      }),
+      true
+    );
+    const armedRules = buildDnrDynamicRules({
+      focusShieldActive: true,
+      monitoringPaused: false,
+      bypassUntilMs: 0,
+      nowMs: now
+    });
+    assert.equal(armedRules.length > 0, true);
+
+    // 3. focusShieldActive = true + active 2-minute bypass -> temporarily unblocked without turning shield OFF
+    const bypassState = buildFocusShieldUiState({
+      focusShieldActive: true,
+      remoteLeaseActive: true,
+      monitoringPaused: false,
+      bypassUntilMs: now + 60_000,
+      nowMs: now
+    });
+    assert.equal(bypassState.enforcing, false);
+    assert.equal(bypassState.bypassActive, true);
+    assert.equal(bypassState.badgeText, "2m Bypass");
+    const bypassedRules = buildDnrDynamicRules({
       focusShieldActive: true,
       monitoringPaused: false,
       bypassUntilMs: now + 60_000,
       nowMs: now
     });
-    assert.equal(bypassed.length, 0);
+    assert.equal(bypassedRules.length, 0);
 
-    const paused = buildDnrDynamicRules({
+    // 4. Bypass expired -> automatically enforces again because focusShieldActive stayed true
+    assert.equal(
+      shouldEnforceFocusShield({
+        focusShieldActive: true,
+        monitoringPaused: false,
+        bypassUntilMs: now - 1000,
+        nowMs: now
+      }),
+      true
+    );
+
+    // 5. Paused monitoring -> clears DNR blocking rules
+    const pausedRules = buildDnrDynamicRules({
       focusShieldActive: true,
       monitoringPaused: true,
       nowMs: now
     });
-    assert.equal(paused.length, 0);
+    assert.equal(pausedRules.length, 0);
   });
 
-  it("caps segment flush delta across sleep/hibernate jumps", () => {
-    assert.equal(capSegmentElapsedSeconds(1000, 4000), 0); // < 5s ignored
-    assert.equal(capSegmentElapsedSeconds(0, 60_000), 60);
-    assert.equal(capSegmentElapsedSeconds(0, 3_600_000), 300); // capped at 5 min
+  it("isolates domain buckets across Account A -> sign-out -> Account B -> Account A and rejects refresh UID mismatch", () => {
+    const dateKey = "2026-12-06";
+    let bucketsByUser = {};
+
+    // Account A logs 120s on khanacademy.org
+    const flushA = flushActiveSegmentState({
+      activeTracking: { userId: "uid_A", domain: "khanacademy.org", startedAtMs: 10_000, windowFocused: true },
+      dailyBucketsByUser: bucketsByUser,
+      currentUserId: "uid_A",
+      nowMs: 130_000,
+      dateKey
+    });
+    bucketsByUser = flushA.nextBucketsByUser;
+    assert.equal(getUserDayBucket(bucketsByUser, "uid_A", dateKey)["khanacademy.org"].durationSeconds, 120);
+    assert.deepEqual(getUserDayBucket(bucketsByUser, "uid_B", dateKey), {});
+
+    // Even if stale activeTracking from uid_A lingered when signed in as uid_B, flush refuses cross-account attribution
+    const crossLeakAttempt = flushActiveSegmentState({
+      activeTracking: { userId: "uid_A", domain: "khanacademy.org", startedAtMs: 130_000, windowFocused: true },
+      dailyBucketsByUser: bucketsByUser,
+      currentUserId: "uid_B",
+      nowMs: 250_000,
+      dateKey
+    });
+    assert.equal(crossLeakAttempt.flushedSeconds, 0);
+    assert.deepEqual(getUserDayBucket(crossLeakAttempt.nextBucketsByUser, "uid_B", dateKey), {});
+
+    // Account B tracks reddit.com independently
+    const flushB = flushActiveSegmentState({
+      activeTracking: { userId: "uid_B", domain: "reddit.com", startedAtMs: 300_000, windowFocused: true },
+      dailyBucketsByUser: bucketsByUser,
+      currentUserId: "uid_B",
+      nowMs: 390_000,
+      dateKey
+    });
+    bucketsByUser = flushB.nextBucketsByUser;
+    assert.equal(getUserDayBucket(bucketsByUser, "uid_B", dateKey)["reddit.com"].durationSeconds, 90);
+    assert.equal(getUserDayBucket(bucketsByUser, "uid_A", dateKey)["khanacademy.org"].durationSeconds, 120);
+    assert.equal(getUserDayBucket(bucketsByUser, "uid_A", dateKey)["reddit.com"], undefined);
+
+    // Refresh token user_id mismatch MUST be rejected
+    assert.equal(validateTokenRefreshIdentity("uid_A", { id_token: "tok", user_id: "uid_B" }).ok, false);
+    assert.equal(validateTokenRefreshIdentity("uid_A", { id_token: "tok", user_id: "uid_A" }).ok, true);
   });
 
   it("builds valid Firestore REST payloads matching firestore.rules v2", () => {
@@ -120,7 +236,6 @@ describe("NOVA Chrome Extension Core Logic", () => {
       return { ok: true };
     };
 
-    // Simulate e1 succeeding in Firestore and e2 failing network commit
     const uploadEvent = async (ev) => ev.eventId === "e1";
     const res = await syncWindowsNativeBridge({
       sendNative: mockSendNative,

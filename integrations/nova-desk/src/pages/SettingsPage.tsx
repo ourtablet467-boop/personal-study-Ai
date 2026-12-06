@@ -8,11 +8,17 @@ import type { AccountabilityMode, AppLanguage, UserProfile } from '../lib/models
 
 interface SettingsPageProps {
   profile: UserProfile;
+  offlineQueueCount: number;
   onSaveSettings: (patch: Partial<Omit<UserProfile, 'userId'>>) => Promise<void>;
-  onSignOut: () => Promise<void>;
+  onSignOut: (preserveOfflineQueue: boolean) => Promise<void>;
 }
 
-export function SettingsPage({ profile, onSaveSettings, onSignOut }: SettingsPageProps) {
+export function SettingsPage({
+  profile,
+  offlineQueueCount,
+  onSaveSettings,
+  onSignOut
+}: SettingsPageProps) {
   const [dailyTarget, setDailyTarget] = useState(String(profile.dailyTargetMinutes));
   const [weeklyTarget, setWeeklyTarget] = useState(String(profile.weeklyTargetHours));
   const [language, setLanguage] = useState<AppLanguage>(profile.preferredLanguage);
@@ -21,6 +27,7 @@ export function SettingsPage({ profile, onSaveSettings, onSignOut }: SettingsPag
   const [soundEnabled, setSoundEnabled] = useState(profile.novaSoundEnabled);
   const [trustDevice, setTrustDevice] = useState(isTrustedDeviceEnabled());
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
+  const [signOutConfirmOpen, setSignOutConfirmOpen] = useState(false);
 
   async function submitSettings(e: React.FormEvent) {
     e.preventDefault();
@@ -163,14 +170,79 @@ export function SettingsPage({ profile, onSaveSettings, onSignOut }: SettingsPag
             <p className="mt-1 text-xs leading-relaxed text-nova-muted">
               Default is OFF for shared school/library computers. When OFF, Firestore runs in
               memory-only mode. When ON, Firestore caches study records in IndexedDB for faster
-              offline loads. Signing out always purges IndexedDB, localStorage, and PWA caches.
+              offline loads. Signing out clears auth, IndexedDB, and PWA caches; any unsynced
+              offline study logs trigger a confirmation choice before deletion.
             </p>
           </div>
         </label>
 
-        <button type="button" onClick={onSignOut} className="nova-btn-danger">
+        {offlineQueueCount > 0 && (
+          <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
+            <strong>{offlineQueueCount}</strong> pending offline study log(s) have not finished
+            syncing to Firestore yet.
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={() => {
+            if (offlineQueueCount > 0) {
+              setSignOutConfirmOpen(true);
+            } else {
+              void onSignOut(false);
+            }
+          }}
+          className="nova-btn-danger"
+        >
           <LogOut className="h-4 w-4" /> Sign Out &amp; Purge Local Caches
         </button>
+
+        {signOutConfirmOpen && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="signout-queue-warning-title"
+            className="space-y-3 rounded-xl border border-amber-500/50 bg-nova-surfaceAlt p-4"
+          >
+            <h4 id="signout-queue-warning-title" className="text-sm font-bold text-amber-200">
+              Unsynced Offline Study Logs ({offlineQueueCount})
+            </h4>
+            <p className="text-xs leading-relaxed text-nova-muted">
+              You have {offlineQueueCount} completed offline focus session(s) waiting to upload to
+              Firestore. Choose whether to keep them safely scoped to this Google account for when
+              you sign back in, or permanently discard them (recommended only on shared public PCs).
+            </p>
+            <div className="flex flex-wrap gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setSignOutConfirmOpen(false);
+                  void onSignOut(true);
+                }}
+                className="nova-btn-primary text-xs"
+              >
+                Keep pending offline logs for this account
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSignOutConfirmOpen(false);
+                  void onSignOut(false);
+                }}
+                className="nova-btn-danger text-xs"
+              >
+                Discard pending offline logs permanently
+              </button>
+              <button
+                type="button"
+                onClick={() => setSignOutConfirmOpen(false)}
+                className="nova-btn-secondary text-xs"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
       </section>
     </div>
   );

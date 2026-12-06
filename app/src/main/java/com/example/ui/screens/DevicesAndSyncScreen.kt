@@ -281,8 +281,8 @@ fun DevicesAndSyncScreen(
                         Text(
                             text = "• Windows logs foreground .exe filenames only (no window titles, keystrokes, or screenshots).\n" +
                                 "• Chrome Extension logs active non-idle domains only and leaves YouTube neutral by default.\n" +
-                                "• Browser executables on Windows are suppressed on days covered by Chrome domain telemetry.\n" +
-                                "• Morning wake-up alarm and 10-min light confirmation run strictly on your primary Android device.",
+                                "• Browser executables on Windows are suppressed only for overlapping Chrome domain intervals.\n" +
+                                "• Morning wake-up alarm and 10-min light confirmation run locally on this Android phone/tablet only (NOVA Desk, Extension, and Windows do not fire wake alarms).",
                             style = MaterialTheme.typography.bodySmall,
                             color = nova.onSkySoft
                         )

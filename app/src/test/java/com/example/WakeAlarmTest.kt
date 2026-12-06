@@ -9,11 +9,13 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.example.alarm.LightConfirmationTracker
 import com.example.alarm.LightRoutinePersistedState
+import com.example.alarm.WakeAlarmAudioStateMachine
 import com.example.alarm.WakeAlarmConfig
 import com.example.alarm.WakeAlarmConfigStore
 import com.example.alarm.WakeAlarmMessages
 import com.example.alarm.WakeAlarmScheduler
 import com.example.alarm.WakeAlarmScreen
+import com.example.alarm.WakeAudioPhase
 import com.example.alarm.WakeLightRoutineStore
 import com.example.alarm.WakeMessageStyle
 import com.example.model.AppLanguage
@@ -245,5 +247,66 @@ class WakeAlarmTest {
         composeTestRule.onNodeWithTag("alarm_disable_button").assertIsDisplayed().performClick()
         composeTestRule.mainClock.advanceTimeBy(50L)
         assertTrue(disabled)
+    }
+
+    @Test
+    fun `audio phase state machine preserves mute on same trigger reentry and restores phase cleanly`() {
+        val sm = WakeAlarmAudioStateMachine()
+        val triggerId = 1_765_000_000_000L
+
+        // 1. Alarm triggers -> RINGING (alert ring mode + vibration)
+        val triggered = sm.onAlarmTriggered(triggerId, musicEnabled = true, vibrationEnabled = true)
+        assertEquals(WakeAudioPhase.RINGING, sm.currentPhase)
+        assertTrue(triggered.shouldStartPlayback)
+        assertTrue(triggered.isAlertRingMode)
+        assertTrue(triggered.allowVibration)
+
+        // 2. User mutes -> stays muted even if Activity recreates / ensures sync on same trigger
+        val muted = sm.setMuted(silenced = true, musicEnabled = true, vibrationEnabled = true)
+        assertTrue(sm.isMuted)
+        assertTrue(muted.shouldStopAll)
+
+        val reentry = sm.ensureActivitySynced(triggerId, musicEnabled = true, vibrationEnabled = true)
+        assertFalse(reentry.shouldStartPlayback)
+        assertTrue(sm.isMuted)
+        assertEquals(WakeAudioPhase.RINGING, sm.currentPhase)
+
+        // 3. Starting light routine transitions to LIGHT_ROUTINE_AMBIENCE while still muted
+        val startAmbMuted = sm.onStartLightRoutine(triggerId, musicEnabled = true)
+        assertEquals(WakeAudioPhase.LIGHT_ROUTINE_AMBIENCE, sm.currentPhase)
+        assertFalse(startAmbMuted.shouldStartPlayback)
+        assertTrue(sm.isMuted)
+
+        // 4. Unmuting during light routine restores ambience ONLY (NOT alert ring mode, NO vibration)
+        val unmutedAmb = sm.setMuted(silenced = false, musicEnabled = true, vibrationEnabled = true)
+        assertFalse(sm.isMuted)
+        assertTrue(unmutedAmb.shouldStartPlayback)
+        assertFalse(unmutedAmb.isAlertRingMode)
+        assertFalse(unmutedAmb.allowVibration)
+
+        // 5. Darkness retrigger enters DARKNESS_REMINDER in alert mode, repeated calls do not restart
+        val dark = sm.onDarknessRetrigger(triggerId, musicEnabled = true, vibrationEnabled = true)
+        assertEquals(WakeAudioPhase.DARKNESS_REMINDER, sm.currentPhase)
+        assertTrue(dark.shouldStartPlayback)
+        assertTrue(dark.isAlertRingMode)
+        assertTrue(dark.allowVibration)
+
+        val darkRepeat = sm.onDarknessRetrigger(triggerId, musicEnabled = true, vibrationEnabled = true)
+        assertFalse(darkRepeat.shouldStartPlayback)
+
+        // 6. Routine completion stops everything permanently and moves to COMPLETED
+        val done = sm.onComplete()
+        assertEquals(WakeAudioPhase.COMPLETED, sm.currentPhase)
+        assertTrue(done.shouldStopAll)
+        val unmuteAfterDone = sm.setMuted(silenced = false, musicEnabled = true, vibrationEnabled = true)
+        assertFalse(unmuteAfterDone.shouldStartPlayback)
+
+        // 7. Full-screen intent helper runs cleanly on SDK 36
+        val context = RuntimeEnvironment.getApplication()
+        // Just verify helper executes and returns a settings intent on API 34+
+        val fsIntent = WakeAlarmScheduler.createFullScreenIntentSettingsIntent(context)
+        assertTrue(fsIntent != null)
+        // Verify boolean check does not throw
+        WakeAlarmScheduler.canUseFullScreenIntent(context)
     }
 }

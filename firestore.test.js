@@ -661,12 +661,292 @@ test("Universal Ecosystem: device revocation blocks telemetry, sessions, and foc
   await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("devices").doc("desk_laptop_1").delete());
 });
 
+test("Universal Ecosystem: active registered device enforcement, immutability, delete-revoked guard & widened topics", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const now = new Date(Date.now() - 5000);
+  const nowMs = Date.now() - 2000;
+  const futureMs = Date.now() + 90000;
+
+  const baseDevice = (id, platform, name) => ({
+    userId: ALICE_UID,
+    deviceId: id,
+    platform,
+    deviceName: name,
+    monitoringEnabled: true,
+    shieldEnabled: false,
+    monitoringPaused: false,
+    permissionStatus: "GRANTED",
+    appVersion: "1.0.0",
+    deviceSchemaVersion: 2,
+    lastSeenAt: nowMs,
+    revokedAt: 0,
+    lastSyncAt: now,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  // 1. Unregistered device cannot write activityEvents
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("activityEvents").doc("unreg_evt").set({
+      userId: ALICE_UID,
+      deviceId: "unregistered_dev",
+      platform: "BROWSER",
+      applicationIdentifier: "chrome",
+      domain: "khanacademy.org",
+      activityCategory: "STUDY",
+      dateKey: "2026-12-06",
+      startedAt: 1000,
+      endedAt: 1600,
+      durationSeconds: 600,
+      eventSource: "BROWSER_EXTENSION",
+      sessionId: "",
+      syncTimestamp: now,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 2. Unregistered device cannot write activeSessions
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("activeSessions").doc("sess_unreg").set({
+      userId: ALICE_UID,
+      sessionId: "sess_unreg",
+      subjectId: "sub_1",
+      subjectName: "Physics",
+      topicTitle: "Optics",
+      targetMinutes: 25,
+      status: "ACTIVE",
+      source: "FOCUS_TIMER",
+      accumulatedSeconds: 0,
+      distractionMinutes: 0,
+      startedEpochMs: nowMs,
+      deviceId: "unregistered_dev",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 3. Unregistered device cannot claim focusLeases/active
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("focusLeases").doc("active").set({
+      userId: ALICE_UID,
+      sessionId: "sess_unreg",
+      subjectId: "sub_1",
+      subjectName: "Physics",
+      topicTitle: "",
+      targetMinutes: 25,
+      status: "ACTIVE",
+      source: "NOVA_DESK",
+      accumulatedSeconds: 0,
+      distractionMinutes: 0,
+      startedEpochMs: nowMs,
+      ownerDeviceId: "unregistered_dev",
+      ownerPlatform: "WEB_DESK",
+      ownerDeviceName: "Unknown",
+      lastHeartbeatAt: nowMs,
+      leaseExpiresAt: futureMs,
+      transferVersion: 1,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 4. Register valid active devices
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("devices").doc("desk_reg_1").set(
+      baseDevice("desk_reg_1", "WEB_DESK", "NOVA Desk")
+    )
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("devices").doc("android_reg_1").set(
+      baseDevice("android_reg_1", "ANDROID", "Pixel Tablet")
+    )
+  );
+
+  // Immutable userId & platform updates on devices must fail
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("devices").doc("desk_reg_1").update({
+      platform: "ANDROID",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("devices").doc("desk_reg_1").update({
+      userId: BOB_UID,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Registered active device succeeds on activeSessions and focusLeases
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("activeSessions").doc("sess_reg_1").set({
+      userId: ALICE_UID,
+      sessionId: "sess_reg_1",
+      subjectId: "sub_1",
+      subjectName: "Physics",
+      topicTitle: "Optics",
+      targetMinutes: 25,
+      status: "ACTIVE",
+      source: "NOVA_DESK",
+      accumulatedSeconds: 0,
+      distractionMinutes: 0,
+      startedEpochMs: nowMs,
+      deviceId: "desk_reg_1",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("focusLeases").doc("active").set({
+      userId: ALICE_UID,
+      sessionId: "sess_reg_1",
+      subjectId: "sub_1",
+      subjectName: "Physics",
+      topicTitle: "Optics",
+      targetMinutes: 25,
+      status: "ACTIVE",
+      source: "NOVA_DESK",
+      accumulatedSeconds: 10,
+      distractionMinutes: 0,
+      startedEpochMs: nowMs,
+      ownerDeviceId: "desk_reg_1",
+      ownerPlatform: "WEB_DESK",
+      ownerDeviceName: "NOVA Desk",
+      lastHeartbeatAt: nowMs,
+      leaseExpiresAt: futureMs,
+      transferVersion: 1,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 5-6. Revoke desk_reg_1 cleanly -> subsequent activeSessions update or lease renewal by desk_reg_1 fails
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("devices").doc("desk_reg_1").update({
+      revokedAt: Date.now() - 800,
+      monitoringEnabled: false,
+      shieldEnabled: false,
+      updatedAt: new Date(Date.now() - 800),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("activeSessions").doc("sess_reg_1").update({
+      accumulatedSeconds: 60,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("focusLeases").doc("active").update({
+      accumulatedSeconds: 60,
+      lastHeartbeatAt: Date.now() - 400,
+      leaseExpiresAt: Date.now() + 90000,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // 7. Deleting a revoked device is blocked, whereas deleting an un-revoked device succeeds
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("devices").doc("desk_reg_1").delete()
+  );
+
+  // 8. Active registered android_reg_1 CAN take over lease from revoked desk_reg_1
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("focusLeases").doc("active").update({
+      ownerDeviceId: "android_reg_1",
+      ownerPlatform: "ANDROID",
+      ownerDeviceName: "Pixel Tablet",
+      accumulatedSeconds: 20,
+      lastHeartbeatAt: Date.now() - 200,
+      leaseExpiresAt: Date.now() + 90000,
+      transferVersion: 2,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Non-revoked temporary device can be deleted cleanly
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("devices").doc("temp_dev").set(
+      baseDevice("temp_dev", "BROWSER", "Temp Chrome")
+    )
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("devices").doc("temp_dev").delete()
+  );
+
+  // 9-10. Widened topic caps (chapterTitle <= 300, topicTitle <= 500; 501 rejected)
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("subjects").doc("sub_1").set({
+      userId: ALICE_UID,
+      name: "Physics",
+      colorIndex: 0,
+      weeklyTargetHours: 4,
+      plannedDays: ["MON", "WED"],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("topics").doc("topic_long_ok").set({
+      userId: ALICE_UID,
+      subjectId: "sub_1",
+      chapterTitle: "C".repeat(300),
+      topicTitle: "T".repeat(500),
+      dayOfWeek: "MON",
+      estimatedMinutes: 45,
+      completed: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("topics").doc("topic_too_long").set({
+      userId: ALICE_UID,
+      subjectId: "sub_1",
+      chapterTitle: "C".repeat(10),
+      topicTitle: "T".repeat(501),
+      dayOfWeek: "MON",
+      estimatedMinutes: 45,
+      completed: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
 test("Universal Ecosystem: activityEvents monotonic updates & focusLeases versioned transfer", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const now = new Date(Date.now() - 5000);
   const futureMs = Date.now() + 90000;
   const nowMs = Date.now() - 1000;
+
+  // Register active devices before uploading activityEvents or claiming focusLeases
+  for (const [id, platform, name] of [
+    ["browser_1", "BROWSER", "Chrome Extension"],
+    ["desk_1", "WEB_DESK", "NOVA Desk"],
+    ["android_1", "ANDROID", "Pixel Tablet"],
+  ]) {
+    await assertSucceeds(
+      aliceDb.collection("users").doc(ALICE_UID).collection("devices").doc(id).set({
+        userId: ALICE_UID,
+        deviceId: id,
+        platform,
+        deviceName: name,
+        monitoringEnabled: true,
+        shieldEnabled: false,
+        monitoringPaused: false,
+        permissionStatus: "GRANTED",
+        appVersion: "1.0.0",
+        deviceSchemaVersion: 2,
+        lastSeenAt: nowMs,
+        revokedAt: 0,
+        lastSyncAt: now,
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+  }
 
   // Monotonic activityEvent create + idempotent replay + shrink rejection
   const evtRef = aliceDb.collection("users").doc(ALICE_UID).collection("activityEvents").doc("browser_1_2026-12-05_khan");

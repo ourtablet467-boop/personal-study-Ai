@@ -315,6 +315,7 @@ export interface WakeAlarmSummary {
 }
 
 export interface OfflinePendingFocusRecord {
+  userId: string;
   sessionId: string;
   subjectId: string;
   subjectName: string;

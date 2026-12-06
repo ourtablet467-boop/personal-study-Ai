@@ -82,13 +82,25 @@ export function PlannerPage({
     setTopicSubjectId(newId);
   }
 
+  const [topicError, setTopicError] = useState<string | null>(null);
+
   async function handleAddTopic(e: React.FormEvent) {
     e.preventDefault();
-    if (!effectiveSubjectId || !topicTitle.trim()) return;
+    const cleanChapter = topicChapter.trim();
+    const cleanTopic = topicTitle.trim();
+    if (!effectiveSubjectId || !cleanTopic) {
+      setTopicError('Topic title is required.');
+      return;
+    }
+    if (cleanChapter.length > 300 || cleanTopic.length > 500) {
+      setTopicError('Keep chapter <= 300 chars and topic <= 500 chars.');
+      return;
+    }
+    setTopicError(null);
     await onAddTopic({
       subjectId: effectiveSubjectId,
-      chapterTitle: topicChapter.trim(),
-      topicTitle: topicTitle.trim(),
+      chapterTitle: cleanChapter,
+      topicTitle: cleanTopic,
       dayOfWeek: topicDay,
       estimatedMinutes: Number(topicMin) || 30
     });
@@ -393,57 +405,69 @@ export function PlannerPage({
 
         {/* Add Topic Form */}
         {subjects.length > 0 && (
-          <form onSubmit={handleAddTopic} className="grid gap-2.5 sm:grid-cols-5">
-            <select
-              value={effectiveSubjectId}
-              onChange={(e) => setTopicSubjectId(e.target.value)}
-              className="nova-input"
-            >
-              {subjects.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
-            <input
-              type="text"
-              value={topicChapter}
-              onChange={(e) => setTopicChapter(e.target.value)}
-              placeholder="Chapter (optional)"
-              className="nova-input"
-            />
-            <input
-              type="text"
-              value={topicTitle}
-              onChange={(e) => setTopicTitle(e.target.value)}
-              placeholder="Topic title"
-              className="nova-input sm:col-span-1"
-            />
-            <div className="flex gap-2">
+          <form onSubmit={handleAddTopic} className="space-y-2.5">
+            <div className="grid gap-2.5 sm:grid-cols-5">
               <select
-                value={topicDay}
-                onChange={(e) => setTopicDay(e.target.value as DayOfWeekKey)}
+                value={effectiveSubjectId}
+                onChange={(e) => setTopicSubjectId(e.target.value)}
                 className="nova-input"
               >
-                {DAY_OF_WEEK_KEYS.map((d) => (
-                  <option key={d} value={d}>
-                    {DAY_LABELS[d]}
+                {subjects.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
                   </option>
                 ))}
               </select>
               <input
-                type="number"
-                min={5}
-                max={480}
-                value={topicMin}
-                onChange={(e) => setTopicMin(e.target.value)}
-                className="nova-input w-20"
-                title="Estimated minutes"
+                type="text"
+                value={topicChapter}
+                onChange={(e) => setTopicChapter(e.target.value)}
+                placeholder="Chapter (optional, up to 300 chars)"
+                maxLength={320}
+                className="nova-input"
               />
+              <textarea
+                rows={2}
+                value={topicTitle}
+                onChange={(e) => setTopicTitle(e.target.value)}
+                placeholder="Topic title (up to 500 chars)"
+                maxLength={520}
+                className="nova-input sm:col-span-2"
+              />
+              <div className="flex flex-col gap-2">
+                <div className="flex gap-2">
+                  <select
+                    value={topicDay}
+                    onChange={(e) => setTopicDay(e.target.value as DayOfWeekKey)}
+                    className="nova-input"
+                  >
+                    {DAY_OF_WEEK_KEYS.map((d) => (
+                      <option key={d} value={d}>
+                        {DAY_LABELS[d]}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="number"
+                    min={5}
+                    max={480}
+                    value={topicMin}
+                    onChange={(e) => setTopicMin(e.target.value)}
+                    className="nova-input w-20"
+                    title="Estimated minutes"
+                  />
+                </div>
+                <button type="submit" className="nova-btn-primary">
+                  <Plus className="h-4 w-4" /> Add Topic
+                </button>
+              </div>
             </div>
-            <button type="submit" className="nova-btn-primary">
-              <Plus className="h-4 w-4" /> Add Topic
-            </button>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-nova-muted">
+              <span>
+                Chapter {topicChapter.trim().length}/300 • Topic {topicTitle.trim().length}/500
+              </span>
+              {topicError && <span className="font-semibold text-rose-300">{topicError}</span>}
+            </div>
           </form>
         )}
 

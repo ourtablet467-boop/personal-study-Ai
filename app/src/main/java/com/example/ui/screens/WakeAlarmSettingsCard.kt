@@ -96,6 +96,7 @@ fun WakeAlarmSettingsCard(
     }
 
     val canExact = WakeAlarmScheduler.canScheduleExactAlarms(context)
+    val canFullScreen = WakeAlarmScheduler.canUseFullScreenIntent(context)
     val hasLightSensor = remember(context) { WakeLightSensorReader.hasAmbientLightSensor(context) }
     val resolvedPreview = remember(config) { WakeAlarmMessages.resolveAlarmMessageOffline(config) }
 
@@ -107,7 +108,7 @@ fun WakeAlarmSettingsCard(
         ) {
             SectionHeader(
                 title = "Morning Wake-Up & Light Routine Alarm",
-                subtitle = "Exact AlarmManager trigger + 10-min ambient light check + gentle synthesized audio",
+                subtitle = "Runs locally on this Android phone/tablet only • Exact AlarmManager + 10-min light check",
                 modifier = Modifier.weight(1f)
             )
             Switch(
@@ -122,12 +123,12 @@ fun WakeAlarmSettingsCard(
         // Honest Scheduling & Permission Banner
         val statusBg = when {
             !config.enabled -> MaterialTheme.colorScheme.surfaceVariant
-            config.exactScheduleUsed && canExact && hasNotificationPermission -> nova.greenSoft
+            config.exactScheduleUsed && canExact && hasNotificationPermission && canFullScreen -> nova.greenSoft
             else -> nova.goldSoft
         }
         val statusInk = when {
             !config.enabled -> MaterialTheme.colorScheme.onSurfaceVariant
-            config.exactScheduleUsed && canExact && hasNotificationPermission -> nova.onGreenSoft
+            config.exactScheduleUsed && canExact && hasNotificationPermission && canFullScreen -> nova.onGreenSoft
             else -> nova.onGoldSoft
         }
         Surface(
@@ -185,6 +186,23 @@ fun WakeAlarmSettingsCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = statusInk
                     )
+                }
+                if (config.enabled && !canFullScreen) {
+                    Text(
+                        text = "Full-Screen Alarm permission (Android 14+) is off — without it, the wake alarm shows as a high-priority notification instead of waking the lock screen automatically.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = statusInk
+                    )
+                    WakeAlarmScheduler.createFullScreenIntentSettingsIntent(context)?.let { fsIntent ->
+                        OutlinedButton(
+                            onClick = { runCatching { context.startActivity(fsIntent) } },
+                            modifier = Modifier.testTag("grant_full_screen_intent_button")
+                        ) {
+                            Icon(Icons.Rounded.Alarm, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Grant Full-Screen Alarm")
+                        }
+                    }
                 }
             }
         }

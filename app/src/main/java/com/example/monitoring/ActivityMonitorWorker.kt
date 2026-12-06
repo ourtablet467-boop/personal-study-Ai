@@ -43,6 +43,14 @@ class ActivityMonitorWorker(
 
         val persistence = FocusTimerPersistence(applicationContext)
         val deviceId = persistence.getOrCreateDeviceId()
+        val regRes = repository.upsertDeviceRegistration(
+            deviceId = deviceId,
+            deviceName = persistence.getDeviceDisplayName(),
+            monitoringEnabled = true,
+            shieldEnabled = profile.appBlockHookEnabled
+        )
+        if (regRes.isFailure) return Result.success()
+
         val activeSession = persistence.loadActiveOrPaused()
         val events = monitor.buildDailyActivityEvents(
             userId = user.uid,
@@ -53,12 +61,6 @@ class ActivityMonitorWorker(
         val saveRes = repository.saveActivityEventsBatch(events)
         if (saveRes.isSuccess) {
             monitor.markSynced()
-            repository.upsertDeviceRegistration(
-                deviceId = deviceId,
-                deviceName = persistence.getDeviceDisplayName(),
-                monitoringEnabled = true,
-                shieldEnabled = profile.appBlockHookEnabled
-            )
         }
         return Result.success()
     }

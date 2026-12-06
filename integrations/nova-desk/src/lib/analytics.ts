@@ -80,32 +80,132 @@ export function effectiveLogSeconds(log: StudyLog): number {
   return log.durationSeconds > 0 ? log.durationSeconds : Math.max(0, log.studiedMinutes) * 60;
 }
 
+interface TimeInterval {
+  start: number;
+  end: number;
+}
+
+function mergeClosedIntervals(intervals: TimeInterval[]): TimeInterval[] {
+  if (intervals.length === 0) return [];
+  const sorted = [...intervals].sort((a, b) => a.start - b.start);
+  const merged: TimeInterval[] = [{ start: sorted[0].start, end: sorted[0].end }];
+  for (let i = 1; i < sorted.length; i++) {
+    const cur = sorted[i];
+    const last = merged[merged.length - 1];
+    if (cur.start <= last.end) {
+      last.end = Math.max(last.end, cur.end);
+    } else {
+      merged.push({ start: cur.start, end: cur.end });
+    }
+  }
+  return merged;
+}
+
+function subtractIntervals(
+  wStart: number,
+  wEnd: number,
+  exclusions: TimeInterval[]
+): { uncoveredMs: number; firstStart: number; lastEnd: number } {
+  let cursor = wStart;
+  let uncoveredMs = 0;
+  let firstStart = 0;
+  let lastEnd = 0;
+  for (const ex of exclusions) {
+    if (ex.end <= cursor) continue;
+    if (ex.start >= wEnd) break;
+    if (ex.start > cursor) {
+      const segEnd = Math.min(ex.start, wEnd);
+      uncoveredMs += segEnd - cursor;
+      if (firstStart === 0) firstStart = cursor;
+      lastEnd = segEnd;
+    }
+    cursor = Math.max(cursor, ex.end);
+    if (cursor >= wEnd) break;
+  }
+  if (cursor < wEnd) {
+    uncoveredMs += wEnd - cursor;
+    if (firstStart === 0) firstStart = cursor;
+    lastEnd = wEnd;
+  }
+  return { uncoveredMs, firstStart, lastEnd };
+}
+
 export function deduplicateActivityEvents(events: ActivityEvent[]): ActivityEvent[] {
   if (events.length === 0) return [];
-  const browserDates = new Set(
-    events
-      .filter((ev) => ev.eventSource === 'BROWSER_EXTENSION' || ev.platform === 'BROWSER')
-      .map((ev) => ev.dateKey)
-  );
+
+  const browserIntervalsByDate = new Map<string, TimeInterval[]>();
+  for (const ev of events) {
+    const isBrowser = ev.eventSource === 'BROWSER_EXTENSION' || ev.platform === 'BROWSER';
+    if (
+      isBrowser &&
+      Number.isFinite(ev.startedAt) &&
+      Number.isFinite(ev.endedAt) &&
+      ev.startedAt > 0 &&
+      ev.endedAt > ev.startedAt
+    ) {
+      const arr = browserIntervalsByDate.get(ev.dateKey) ?? [];
+      arr.push({ start: ev.startedAt, end: ev.endedAt });
+      browserIntervalsByDate.set(ev.dateKey, arr);
+    }
+  }
+  for (const [dateKey, list] of browserIntervalsByDate.entries()) {
+    browserIntervalsByDate.set(dateKey, mergeClosedIntervals(list));
+  }
 
   const seenKeys = new Set<string>();
   const filtered: ActivityEvent[] = [];
 
   for (const ev of events) {
-    const isWindowsBrowser =
-      (ev.platform === 'WINDOWS' || ev.eventSource === 'WINDOWS_AGENT') &&
-      WINDOWS_BROWSER_EXECUTABLES.has(ev.applicationIdentifier.trim().toLowerCase());
-    if (isWindowsBrowser && browserDates.has(ev.dateKey)) {
-      continue;
-    }
     const dedupeKey =
       ev.id && ev.id.trim().length > 0
         ? ev.id
         : `${ev.deviceId}|${ev.dateKey}|${ev.platform}|${ev.applicationIdentifier.toLowerCase()}|${ev.domain.toLowerCase()}|${ev.startedAt}`;
-    if (!seenKeys.has(dedupeKey)) {
-      seenKeys.add(dedupeKey);
+    if (seenKeys.has(dedupeKey)) continue;
+    seenKeys.add(dedupeKey);
+
+    const isWindowsBrowser =
+      (ev.platform === 'WINDOWS' || ev.eventSource === 'WINDOWS_AGENT') &&
+      WINDOWS_BROWSER_EXECUTABLES.has(ev.applicationIdentifier.trim().toLowerCase());
+
+    if (!isWindowsBrowser) {
       filtered.push(ev);
+      continue;
     }
+
+    const chromeIntervals = browserIntervalsByDate.get(ev.dateKey);
+    if (
+      !chromeIntervals ||
+      chromeIntervals.length === 0 ||
+      !Number.isFinite(ev.startedAt) ||
+      !Number.isFinite(ev.endedAt) ||
+      ev.startedAt <= 0 ||
+      ev.endedAt <= ev.startedAt
+    ) {
+      const safeDuration = Number.isFinite(ev.durationSeconds)
+        ? Math.min(86400, Math.max(0, Math.trunc(ev.durationSeconds)))
+        : 0;
+      filtered.push({ ...ev, durationSeconds: safeDuration });
+      continue;
+    }
+
+    const { uncoveredMs, firstStart, lastEnd } = subtractIntervals(
+      ev.startedAt,
+      ev.endedAt,
+      chromeIntervals
+    );
+    const origSec = Number.isFinite(ev.durationSeconds)
+      ? Math.min(86400, Math.max(0, Math.trunc(ev.durationSeconds)))
+      : 0;
+    const uncoveredSec = Math.min(origSec, Math.floor(uncoveredMs / 1000));
+    if (uncoveredSec < 1 || firstStart <= 0 || lastEnd <= firstStart) {
+      continue;
+    }
+    filtered.push({
+      ...ev,
+      startedAt: firstStart,
+      endedAt: lastEnd,
+      durationSeconds: uncoveredSec
+    });
   }
   return filtered;
 }

@@ -93,8 +93,8 @@ service cloud.firestore {
     function isValidStudyTopic(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              isValidId(data.subjectId) &&
-             data.chapterTitle is string && data.chapterTitle.size() <= 100 &&
-             data.topicTitle is string && data.topicTitle.size() >= 1 && data.topicTitle.size() <= 120 &&
+             data.chapterTitle is string && data.chapterTitle.size() <= 300 &&
+             data.topicTitle is string && data.topicTitle.size() >= 1 && data.topicTitle.size() <= 500 &&
              data.dayOfWeek in ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'] &&
              data.estimatedMinutes is int && data.estimatedMinutes >= 5 && data.estimatedMinutes <= 480 &&
              data.completed is bool;
@@ -125,13 +125,15 @@ service cloud.firestore {
              data.messageType in ['CHAT', 'CHECK_IN', 'MOTIVATION', 'INTERVENTION', 'WEEKLY_ANALYSIS'];
     }
 
-    function isDeviceRevoked(userId, devId) {
+    function isActiveRegisteredDevice(userId, devId) {
       return devId is string &&
-             devId.size() >= 1 &&
+             isValidId(devId) &&
              exists(/databases/$(database)/documents/users/$(userId)/devices/$(devId)) &&
-             ('revokedAt' in get(/databases/$(database)/documents/users/$(userId)/devices/$(devId)).data) &&
-             get(/databases/$(database)/documents/users/$(userId)/devices/$(devId)).data.revokedAt is int &&
-             get(/databases/$(database)/documents/users/$(userId)/devices/$(devId)).data.revokedAt > 0;
+             get(/databases/$(database)/documents/users/$(userId)/devices/$(devId)).data.userId == userId &&
+             isValidPlatform(get(/databases/$(database)/documents/users/$(userId)/devices/$(devId)).data.platform) &&
+             (!('revokedAt' in get(/databases/$(database)/documents/users/$(userId)/devices/$(devId)).data) ||
+              (get(/databases/$(database)/documents/users/$(userId)/devices/$(devId)).data.revokedAt is int &&
+               get(/databases/$(database)/documents/users/$(userId)/devices/$(devId)).data.revokedAt == 0));
     }
 
     function isValidDeviceRegistration(data) {
@@ -493,7 +495,9 @@ service cloud.firestore {
                            'lastSeenAt', 'revokedAt', 'lastSyncAt', 'updatedAt'
                          ]);
 
-        allow delete: if isOwner(userId) && isValidId(deviceId);
+        allow delete: if isOwner(userId) &&
+                         isValidId(deviceId) &&
+                         (!('revokedAt' in existing()) || existing().revokedAt == 0);
       }
 
       match /activityEvents/{eventId} {
@@ -503,7 +507,7 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
                          isValidId(eventId) &&
                          incoming().userId == request.auth.uid &&
-                         !isDeviceRevoked(userId, incoming().deviceId) &&
+                         isActiveRegisteredDevice(userId, incoming().deviceId) &&
                          incoming().keys().hasAll([
                            'userId', 'deviceId', 'platform', 'applicationIdentifier', 'domain',
                            'activityCategory', 'dateKey', 'startedAt', 'endedAt', 'durationSeconds',
@@ -520,7 +524,8 @@ service cloud.firestore {
 
         allow update: if isOwner(userId) &&
                          isValidId(eventId) &&
-                         !isDeviceRevoked(userId, existing().deviceId) &&
+                         isActiveRegisteredDevice(userId, existing().deviceId) &&
+                         isActiveRegisteredDevice(userId, incoming().deviceId) &&
                          isValidActivityEvent(incoming()) &&
                          incoming().userId == existing().userId &&
                          incoming().deviceId == existing().deviceId &&
@@ -573,7 +578,7 @@ service cloud.firestore {
                          isValidId(sessionId) &&
                          incoming().userId == request.auth.uid &&
                          incoming().sessionId == sessionId &&
-                         !isDeviceRevoked(userId, incoming().deviceId) &&
+                         isActiveRegisteredDevice(userId, incoming().deviceId) &&
                          incoming().keys().hasAll([
                            'userId', 'sessionId', 'subjectId', 'subjectName', 'topicTitle',
                            'targetMinutes', 'status', 'source', 'accumulatedSeconds',
@@ -590,7 +595,8 @@ service cloud.firestore {
 
         allow update: if isOwner(userId) &&
                          isValidId(sessionId) &&
-                         !isDeviceRevoked(userId, existing().deviceId) &&
+                         isActiveRegisteredDevice(userId, existing().deviceId) &&
+                         isActiveRegisteredDevice(userId, incoming().deviceId) &&
                          isValidActiveSession(incoming()) &&
                          incoming().userId == existing().userId &&
                          incoming().sessionId == existing().sessionId &&
@@ -609,7 +615,7 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
                          leaseId == 'active' &&
                          incoming().userId == request.auth.uid &&
-                         !isDeviceRevoked(userId, incoming().ownerDeviceId) &&
+                         isActiveRegisteredDevice(userId, incoming().ownerDeviceId) &&
                          incoming().keys().hasAll([
                            'userId', 'sessionId', 'subjectId', 'subjectName', 'topicTitle',
                            'targetMinutes', 'status', 'source', 'accumulatedSeconds',
@@ -630,7 +636,7 @@ service cloud.firestore {
 
         allow update: if isOwner(userId) &&
                          leaseId == 'active' &&
-                         !isDeviceRevoked(userId, incoming().ownerDeviceId) &&
+                         isActiveRegisteredDevice(userId, incoming().ownerDeviceId) &&
                          isValidFocusLease(incoming()) &&
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&

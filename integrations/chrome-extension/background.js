@@ -2,12 +2,15 @@ import {
   buildDeviceRegistrationDoc,
   buildDnrDynamicRules,
   buildFirestoreActivityEventDoc,
-  capSegmentElapsedSeconds,
   classifyDomain,
   extractHostname,
   firestoreDocBaseUrl,
+  flushActiveSegmentState,
+  getUserDayBucket,
+  shouldEnforceFocusShield,
   syncWindowsNativeBridge,
-  todayDateKey
+  todayDateKey,
+  validateTokenRefreshIdentity
 } from "./core_logic.js";
 import {
   BYPASS_DURATION_MS,
@@ -21,6 +24,15 @@ import {
 const SYNC_ALARM = "nova_sync_alarm";
 const HEARTBEAT_ALARM = "nova_segment_flush_alarm";
 const BYPASS_END_ALARM = "nova_bypass_relock_alarm";
+const AUTH_SESSION_KEYS = [
+  "userId",
+  "userEmail",
+  "userDisplayName",
+  "idToken",
+  "refreshToken",
+  "tokenExpiresAtMs",
+  "remoteLeaseActive"
+];
 
 async function getConfig() {
   const data = await chrome.storage.local.get([
@@ -39,7 +51,7 @@ async function getConfig() {
     "remoteLeaseActive",
     "bypassUntilMs",
     "customRules",
-    "dailyBuckets",
+    "dailyBucketsByUser",
     "activeTracking",
     "lastSyncAtMs",
     "lastNativeBridgeStatus"
@@ -55,9 +67,17 @@ async function getConfig() {
   return data;
 }
 
+async function clearAuthSession() {
+  await chrome.storage.local.remove(AUTH_SESSION_KEYS);
+  await chrome.storage.local.set({ activeTracking: null });
+}
+
 async function ensureValidIdToken() {
   const cfg = await getConfig();
-  if (!cfg.userId || !cfg.refreshToken || !cfg.firebaseApiKey) {
+  if (!cfg.userId) {
+    return null;
+  }
+  if (!cfg.refreshToken || !cfg.firebaseApiKey) {
     return cfg.idToken ? cfg : null;
   }
   const now = Date.now();
@@ -78,12 +98,17 @@ async function ensureValidIdToken() {
     );
     if (!resp.ok) return null;
     const json = await resp.json();
+    const validation = validateTokenRefreshIdentity(cfg.userId, json);
+    if (!validation.ok) {
+      await clearAuthSession();
+      return null;
+    }
     const expiresInSec = Number(json.expires_in || 3600);
     const updated = {
       idToken: json.id_token,
       refreshToken: json.refresh_token || cfg.refreshToken,
       tokenExpiresAtMs: Date.now() + expiresInSec * 1000,
-      userId: json.user_id || cfg.userId
+      userId: cfg.userId
     };
     await chrome.storage.local.set(updated);
     return { ...cfg, ...updated };
@@ -94,10 +119,10 @@ async function ensureValidIdToken() {
 
 async function applyDeclarativeShieldRules() {
   const cfg = await getConfig();
-  const effectiveShield = Boolean(cfg.focusShieldActive || cfg.remoteLeaseActive);
+  // Shield enforcement uses explicit focusShieldActive preference ONLY; remoteLeaseActive never forces blocking ON.
   const rules = buildDnrDynamicRules({
     customRules: cfg.customRules,
-    focusShieldActive: effectiveShield,
+    focusShieldActive: Boolean(cfg.focusShieldActive),
     monitoringPaused: Boolean(cfg.monitoringPaused),
     bypassUntilMs: cfg.bypassUntilMs || 0,
     nowMs: Date.now(),
@@ -114,51 +139,48 @@ async function applyDeclarativeShieldRules() {
 async function flushCurrentSegment() {
   const cfg = await getConfig();
   const active = cfg.activeTracking;
-  const now = Date.now();
   if (!active || !active.domain) return;
 
-  const elapsedSec = capSegmentElapsedSeconds(active.startedAtMs, now);
-  await chrome.storage.local.set({
-    activeTracking: { ...active, startedAtMs: now }
-  });
-  if (elapsedSec <= 0 || cfg.monitoringPaused || !active.windowFocused) return;
-
+  const now = Date.now();
   const dateKey = todayDateKey();
-  const rule = classifyDomain(active.domain, cfg.customRules);
-  const buckets = cfg.dailyBuckets || {};
-  const dayBucket = buckets[dateKey] || {};
-  const existing = dayBucket[active.domain] || {
-    domain: active.domain,
-    category: rule.category,
-    durationSeconds: 0,
-    startedAt: now - elapsedSec * 1000,
-    endedAt: now
-  };
-  existing.durationSeconds += elapsedSec;
-  existing.endedAt = now;
-  existing.category = rule.category;
+  const { nextActiveTracking, nextBucketsByUser, flushedSeconds } = flushActiveSegmentState({
+    activeTracking: active,
+    dailyBucketsByUser: cfg.dailyBucketsByUser || {},
+    currentUserId: cfg.userId || "",
+    monitoringPaused: Boolean(cfg.monitoringPaused),
+    customRules: cfg.customRules,
+    nowMs: now,
+    dateKey
+  });
 
-  dayBucket[active.domain] = existing;
-  buckets[dateKey] = dayBucket;
-  await chrome.storage.local.set({ dailyBuckets: buckets });
+  const payload = { activeTracking: nextActiveTracking };
+  if (flushedSeconds > 0) {
+    payload.dailyBucketsByUser = nextBucketsByUser;
+  }
+  await chrome.storage.local.set(payload);
 }
 
 async function updateTrackingFromTab(tab) {
   await flushCurrentSegment();
+  const cfg = await getConfig();
   const host = tab && tab.url ? extractHostname(tab.url) : null;
   const winFocused = tab ? await isWindowFocused(tab.windowId) : false;
 
   await chrome.storage.local.set({
-    activeTracking: host
-      ? { domain: host, startedAtMs: Date.now(), windowFocused: winFocused }
-      : null
+    activeTracking:
+      host && cfg.userId
+        ? { userId: cfg.userId, domain: host, startedAtMs: Date.now(), windowFocused: winFocused }
+        : null
   });
 
   if (!host) return;
-  const cfg = await getConfig();
-  const effectiveShield = Boolean(cfg.focusShieldActive || cfg.remoteLeaseActive);
-  const bypassed = cfg.bypassUntilMs && Date.now() < cfg.bypassUntilMs;
-  if (effectiveShield && !cfg.monitoringPaused && !bypassed && tab?.id != null) {
+  const shouldBlock = shouldEnforceFocusShield({
+    focusShieldActive: Boolean(cfg.focusShieldActive),
+    monitoringPaused: Boolean(cfg.monitoringPaused),
+    bypassUntilMs: cfg.bypassUntilMs || 0,
+    nowMs: Date.now()
+  });
+  if (shouldBlock && tab?.id != null) {
     const rule = classifyDomain(host, cfg.customRules);
     if (rule.shieldBlocked || rule.category === "BLOCKED") {
       const blockedPage =
@@ -196,7 +218,7 @@ async function pullCloudPolicies(cfg) {
   const base = firestoreDocBaseUrl(NOVA_PROJECT_ID, NOVA_DATABASE_ID);
   const headers = { Authorization: `Bearer ${cfg.idToken}` };
 
-  // 1. Check focusLeases/active
+  // 1. Check focusLeases/active for UI awareness only (never overrides user's local focusShieldActive)
   try {
     const leaseResp = await fetch(
       `${base}/users/${encodeURIComponent(cfg.userId)}/focusLeases/active`,
@@ -269,18 +291,30 @@ async function syncAllToFirestore() {
   await pullCloudPolicies(cfg);
   await applyDeclarativeShieldRules();
 
+  const refreshedCfg = await getConfig();
+  if (!refreshedCfg.userId || refreshedCfg.userId !== cfg.userId) {
+    return { synced: 0, windowsUploaded: 0, reason: "account_changed" };
+  }
+
+  const shieldEnforcing = shouldEnforceFocusShield({
+    focusShieldActive: Boolean(refreshedCfg.focusShieldActive),
+    monitoringPaused: Boolean(refreshedCfg.monitoringPaused),
+    bypassUntilMs: refreshedCfg.bypassUntilMs || 0,
+    nowMs: Date.now()
+  });
+
   // Upsert BROWSER DeviceRegistration
   const nowIso = new Date().toISOString();
   await patchFirestoreDoc(
-    `users/${encodeURIComponent(cfg.userId)}/devices/${encodeURIComponent(cfg.deviceId)}`,
+    `users/${encodeURIComponent(refreshedCfg.userId)}/devices/${encodeURIComponent(refreshedCfg.deviceId)}`,
     buildDeviceRegistrationDoc({
-      userId: cfg.userId,
-      deviceId: cfg.deviceId,
+      userId: refreshedCfg.userId,
+      deviceId: refreshedCfg.deviceId,
       platform: "BROWSER",
-      deviceName: cfg.deviceName || "NOVA Chrome Browser",
-      monitoringEnabled: !cfg.monitoringPaused,
-      shieldEnabled: Boolean(cfg.focusShieldActive || cfg.remoteLeaseActive),
-      monitoringPaused: Boolean(cfg.monitoringPaused),
+      deviceName: refreshedCfg.deviceName || "NOVA Chrome Browser",
+      monitoringEnabled: !refreshedCfg.monitoringPaused,
+      shieldEnabled: shieldEnforcing,
+      monitoringPaused: Boolean(refreshedCfg.monitoringPaused),
       permissionStatus: "GRANTED",
       appVersion: EXTENSION_APP_VERSION,
       nowIso
@@ -288,10 +322,9 @@ async function syncAllToFirestore() {
     cfg.idToken
   ).catch(() => false);
 
-  // Sync Chrome Extension domain buckets
-  const refreshedCfg = await getConfig();
+  // Sync Chrome Extension domain buckets ONLY for the active signed-in userId
   const dateKey = todayDateKey();
-  const dayBucket = (refreshedCfg.dailyBuckets && refreshedCfg.dailyBuckets[dateKey]) || {};
+  const dayBucket = getUserDayBucket(refreshedCfg.dailyBucketsByUser, refreshedCfg.userId, dateKey);
   const entries = Object.values(dayBucket).filter((e) => e.durationSeconds >= 10);
 
   let synced = 0;
@@ -315,12 +348,12 @@ async function syncAllToFirestore() {
     const ok = await patchFirestoreDoc(
       `users/${encodeURIComponent(refreshedCfg.userId)}/activityEvents/${encodeURIComponent(docId)}`,
       body,
-      refreshedCfg.idToken
+      cfg.idToken
     ).catch(() => false);
     if (ok) synced++;
   }
 
-  // Relay Windows Companion native bridge queue
+  // Relay Windows Companion native bridge queue (if installed in Part 4.2)
   const winRulesMap = {};
   for (const r of [...(refreshedCfg.cloudAppRules || []), ...(refreshedCfg.customRules || [])]) {
     if (r.platform === "WINDOWS" && (r.shieldBlocked || r.category === "BLOCKED")) {
@@ -341,14 +374,14 @@ async function syncAllToFirestore() {
           platform: "WINDOWS",
           deviceName: winDev.deviceName || "Windows Companion",
           monitoringEnabled: !winDev.monitoringPaused,
-          shieldEnabled: Boolean(refreshedCfg.focusShieldActive || refreshedCfg.remoteLeaseActive),
+          shieldEnabled: shieldEnforcing,
           monitoringPaused: Boolean(winDev.monitoringPaused),
           permissionStatus: winDev.permissionStatus || "GRANTED",
           appVersion: winDev.appVersion || "1.0.0",
           lastSeenAt: winDev.lastSeenAt || Date.now(),
           nowIso
         }),
-        refreshedCfg.idToken
+        cfg.idToken
       ).catch(() => false);
     },
     uploadEvent: async (ev) => {
@@ -376,11 +409,11 @@ async function syncAllToFirestore() {
       return patchFirestoreDoc(
         `users/${encodeURIComponent(refreshedCfg.userId)}/activityEvents/${encodeURIComponent(safeId)}`,
         payload,
-        refreshedCfg.idToken
+        cfg.idToken
       ).catch(() => false);
     },
     policyPayload: {
-      focusShieldActive: Boolean(refreshedCfg.focusShieldActive || refreshedCfg.remoteLeaseActive),
+      focusShieldActive: shieldEnforcing,
       monitoringPaused: Boolean(refreshedCfg.monitoringPaused),
       rules: winRulesMap
     }
@@ -451,16 +484,25 @@ async function signInWithGoogleOAuth() {
   }
   const fb = await firebaseResp.json();
   const expiresAtMs = Date.now() + Number(fb.expiresIn || 3600) * 1000;
+  await flushCurrentSegment();
   await chrome.storage.local.set({
     userId: fb.localId,
     userEmail: fb.email || "",
     userDisplayName: fb.displayName || "Learner",
     idToken: fb.idToken,
     refreshToken: fb.refreshToken,
-    tokenExpiresAtMs: expiresAtMs
+    tokenExpiresAtMs: expiresAtMs,
+    activeTracking: null
   });
   await syncAllToFirestore();
   return { ok: true, userId: fb.localId, email: fb.email };
+}
+
+async function handleSignOut() {
+  await flushCurrentSegment();
+  await clearAuthSession();
+  await applyDeclarativeShieldRules();
+  return { ok: true };
 }
 
 chrome.runtime.onInstalled.addListener(async () => {
@@ -569,12 +611,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
   if (msg.type === "SIGN_OUT") {
-    chrome.storage.local
-      .remove(["userId", "userEmail", "userDisplayName", "idToken", "refreshToken", "tokenExpiresAtMs", "remoteLeaseActive"])
-      .then(async () => {
-        await applyDeclarativeShieldRules();
-        sendResponse({ ok: true });
-      });
+    handleSignOut().then(sendResponse);
     return true;
   }
   return false;

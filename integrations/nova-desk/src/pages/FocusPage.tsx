@@ -173,11 +173,15 @@ export function FocusPage({
           <div className="flex items-start justify-between gap-4">
             <div>
               <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/20 px-3 py-1 text-xs font-bold text-amber-200">
-                <ArrowRightLeft className="h-3.5 w-3.5" /> Active on Another Device
+                <ArrowRightLeft className="h-3.5 w-3.5" />{' '}
+                {effectiveConflict.ownerDeviceId === localDeviceId
+                  ? 'Active in Another Browser Tab'
+                  : 'Active on Another Device'}
               </span>
               <h3 className="mt-2 text-lg font-bold text-white">
-                Focus session currently active on {effectiveConflict.ownerDeviceName} (
-                {effectiveConflict.ownerPlatform})
+                {effectiveConflict.ownerDeviceId === localDeviceId
+                  ? 'Focus session is already running in another tab on this browser'
+                  : `Focus session currently active on ${effectiveConflict.ownerDeviceName} (${effectiveConflict.ownerPlatform})`}
               </h3>
               <p className="mt-1 text-sm text-nova-muted">
                 Subject: <strong>{effectiveConflict.subjectName}</strong>{' '}

@@ -1,23 +1,41 @@
-# Sprout — Personal AI Study Companion (NOVA)
+# NOVA — Personal AI Study Companion
 
-Sprout is an Android tablet personal academic accountability companion built with **Kotlin**, **Jetpack Compose**, **Material 3**, **Firebase Auth & Cloud Firestore**, and **Gemini via Firebase AI Logic** (`gemini-4-hydrogen` + `gemini-3.5-flash-lite`), featuring **NOVA** as its original animated mascot.
+NOVA is a unified, multi-device academic accountability ecosystem built around a shared Firebase backend (`gen-lang-client-0652941312` / named Firestore database `ai-studio-android-personal-85f6b1cb-a57e-4f2d-8df0-0b33709c3b31`). Some legacy Kotlin package/class names preserve `Sprout*` identifiers for backward compatibility.
 
-> **Product Principle:** Sprout is strictly an academic accountability companion—never an examination or quiz generator.
+> **Product Principle:** NOVA is strictly an academic accountability companion—never an examination or quiz generator.
 
-## Architecture & Modules
-- **Android App (`/app/src/main/java/com/example/`)**
-  - `model/StudyModels.kt`: Backward-compatible Firestore data models (`UserProfile`, `StudySubject`, `StudyTopic`, `StudyLog`, `CompanionMessage`, `DeviceRegistration`, `ActivityEvent`, `AppClassificationRule`, `ActiveFocusSessionRecord`, `DailySummaryRecord`).
-  - `core/FocusTimerPersistence.kt`: Monotonic `SystemClock.elapsedRealtime()` + DataStore persistent focus timer (`ACTIVE`, `PAUSED`, `COMPLETED`, `INTERRUPTED`, `CANCELLED`, sub-minute accuracy, wall-clock reboot fallback).
-  - `core/ProgressAnalyticsEngine.kt`: 7-day and 30-day metrics, discipline trajectory (`Improving` / `Steady` / `Needs Attention`), setback recovery detection, lagging subject alerts, and verified-vs-manual activity timeline.
-  - `ai/SproutAiService.kt` & `ai/AiUsageGuard.kt`: Firebase AI Logic (`Firebase.ai.generativeModel()` with App Check), `GENTLE`/`PLAYFUL`/`STRICT` personality tones, morning/intervention/check-in/motivation/weekly analysis prompts, exponential backoff, daily limits, caching, and deduplication.
-  - `ui/components/MascotCharacter.kt`: Original Canvas **NOVA** character with 9 animated expressions (`IDLE`, `HAPPY`, `THINKING`, `FOCUSED`, `DISAPPOINTED`, `SLEEPING`, `CELEBRATING`, `WORRIED`, `MOTIVATING`), natural blinking loop, and reduced-motion accessibility support.
-  - `notifications/`: Real `WorkManager` + `NotificationManager` accountability alerts (6 channels/types, quiet hours, cooldowns, `BootReceiver`, Android 13+ runtime permission).
-  - `monitoring/`: Privacy-first `UsageStatsManager` foreground duration summaries + custom rules + Firestore sync (`ActivityMonitorWorker`).
-  - `shield/`: Session-scoped `FocusShieldAccessibilityService` (`canRetrieveWindowContent="false"`) + `FocusShieldActivity` overlay with essential app safelists, 2-minute emergency bypass, and honest Soft Block fallback when Accessibility permission is off.
-- **Chrome Extension (`/integrations/chrome-extension/`)**: Manifest V3 companion tracking domain-level study/distraction duration and Focus Shield redirects without page scraping or embedded AI keys.
-- **Windows Agent (`/integrations/windows-agent/`)**: Python Win32 foreground process duration tracker syncing `ActivityEvent` summaries to the shared Firestore schema.
+## Ecosystem Clients & Current Status
 
-## Verification
-- Firestore Security Rules tests: `FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test firestore.test.js`
-- Android Unit & Robolectric tests: `gradle :app:testDebugUnitTest`
-- Android Build: `compile_applet` / `gradle :app:compileDebugKotlin`
+1. **NOVA Android (`app/`)** — **Implemented & Stabilized (Part 4.1)**
+   - **Stack:** Kotlin, Jetpack Compose, Material 3, Firebase Auth (Google Sign-In / Credential Manager), Cloud Firestore, Firebase AI Logic (`Firebase.ai` + App Check), DataStore, WorkManager, `UsageStatsManager`, `AccessibilityService`.
+   - **Identity:** `applicationId = "com.aistudio.sproutstudy.qvmkrt"`, `namespace = "com.example"`, `minSdk = 24`, `targetSdk = 36`.
+   - **Capabilities:** Cross-device Focus Session Leases (`focusLeases/active`) with offline queue & conflict resolution, Focus Shield (`canRetrieveWindowContent="false"`), interval-deduplicated analytics (`ProgressAnalyticsEngine`), Weekly Planner (manual + multi-line Write/Paste parser, chapter `<= 300`, topic `<= 500`), Pseudo-Rivals arena, Devices & Sync management, and local **Morning Wake-Up & Ambient Light Routine Alarm** (runs strictly on the Android phone/tablet; supports API 34+ Full-Screen Intent status and phase-aware audio controller).
+
+2. **NOVA Desk (`integrations/nova-desk/`)** — **Implemented & Stabilized (Part 4.1)**
+   - **Stack:** React, TypeScript, Vite PWA, Firebase Web SDK (Google Sign-In only).
+   - **Capabilities:** Shared Focus Session Timer with transactional lease acquire/transfer/heartbeat/release + idempotent `studyLogs/{sessionId}` write, same-device multi-tab conflict detection, UID-bound offline queue with sign-out preservation/discard confirmation, Weekly Planner (`<= 300`/`500` caps), Battle & Analytics (exact `[startedAt, endedAt]` interval deduplication matching Android), and Devices screen.
+
+3. **NOVA Chrome Extension (`integrations/chrome-extension/`)** — **Implemented & Stabilized (Part 4.1)**
+   - **Stack:** Manifest V3 (`manifest.json`, `background.js`, `core_logic.js`, `popup.js`, `options.js`, `nova_constants.js`).
+   - **Capabilities:** Tracks active non-idle browser domains (YouTube neutral by default), Focus Shield redirect behavior during active focus leases, Google OAuth token/credential storage in `chrome.storage.local` with clean sign-out/disconnect purge, and strict domain-level privacy (no page DOM scraping, no embedded Gemini keys).
+
+4. **NOVA Windows Companion (`integrations/windows-agent/`)** — **Baseline Script Only (Part 4.2 Pending)**
+   - **Existing:** `nova_windows_agent.py` (Win32 foreground `.exe` polling baseline), `requirements.txt`, `config.example.json`.
+   - **Not Yet Implemented (Requires Part 4.2 on Windows):** Local SQLite offline queue, Chrome Native Messaging bridge (`com.nova.local_bridge`), system tray UI & soft-lock overlay, `install_nova_companion.ps1`, PyInstaller `.spec`/executable packaging, and Windows test suite.
+
+## Documentation
+- Shared wire contracts: `integrations/SHARED_ECOSYSTEM_CONTRACTS.md`
+- Stabilization technical report: `docs/NOVA_PART_4_1_STABILIZATION_REPORT.md`
+- Beginner user & verification manual (Bengali): `docs/NOVA_USER_AND_VERIFICATION_GUIDE_BN.md`
+
+## Verification Commands
+- **Chrome Extension tests & syntax:**
+  `node --test integrations/chrome-extension/tests/extension.test.mjs && node --check integrations/chrome-extension/core_logic.js && node --check integrations/chrome-extension/background.js && node --check integrations/chrome-extension/popup.js && node --check integrations/chrome-extension/options.js`
+- **NOVA Desk tests & production build:**
+  `npm --prefix integrations/nova-desk test && npm --prefix integrations/nova-desk run build`
+- **Firestore Security Rules tests (local emulator):**
+  `firebase emulators:exec --only firestore --project demo-no-project "node --test firestore.test.js"`
+- **Android JVM & Robolectric tests:**
+  `gradle :app:testDebugUnitTest`
+- **Windows Agent Python syntax check:**
+  `python3 -m py_compile integrations/windows-agent/nova_windows_agent.py`

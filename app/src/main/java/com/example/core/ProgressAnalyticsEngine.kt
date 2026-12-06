@@ -84,37 +84,120 @@ object ProgressAnalyticsEngine {
         "iexplore.exe"
     )
 
+    private data class TimeInterval(val start: Long, val end: Long)
+
+    private data class SubtractedIntervals(
+        val uncoveredMs: Long,
+        val firstStart: Long,
+        val lastEnd: Long
+    )
+
+    private fun mergeClosedIntervals(intervals: List<TimeInterval>): List<TimeInterval> {
+        if (intervals.isEmpty()) return emptyList()
+        val sorted = intervals.sortedBy { it.start }
+        val merged = mutableListOf(TimeInterval(sorted[0].start, sorted[0].end))
+        for (i in 1 until sorted.size) {
+            val cur = sorted[i]
+            val last = merged.last()
+            if (cur.start <= last.end) {
+                merged[merged.lastIndex] = TimeInterval(last.start, maxOf(last.end, cur.end))
+            } else {
+                merged.add(TimeInterval(cur.start, cur.end))
+            }
+        }
+        return merged
+    }
+
+    private fun subtractIntervals(
+        wStart: Long,
+        wEnd: Long,
+        exclusions: List<TimeInterval>
+    ): SubtractedIntervals {
+        var cursor = wStart
+        var uncoveredMs = 0L
+        var firstStart = 0L
+        var lastEnd = 0L
+        for (ex in exclusions) {
+            if (ex.end <= cursor) continue
+            if (ex.start >= wEnd) break
+            if (ex.start > cursor) {
+                val segEnd = minOf(ex.start, wEnd)
+                uncoveredMs += (segEnd - cursor)
+                if (firstStart == 0L) firstStart = cursor
+                lastEnd = segEnd
+            }
+            cursor = maxOf(cursor, ex.end)
+            if (cursor >= wEnd) break
+        }
+        if (cursor < wEnd) {
+            uncoveredMs += (wEnd - cursor)
+            if (firstStart == 0L) firstStart = cursor
+            lastEnd = wEnd
+        }
+        return SubtractedIntervals(uncoveredMs = uncoveredMs, firstStart = firstStart, lastEnd = lastEnd)
+    }
+
     /**
      * Suppresses additive double counting between Windows foreground browser `.exe` tracking
-     * and Chrome Extension domain tracking, and prevents duplicate interval inflation.
+     * and Chrome Extension domain tracking using [startedAt, endedAt] interval subtraction,
+     * preserving non-overlapping Windows browser usage (e.g. other browsers or Chrome while paused).
      */
     fun deduplicateActivityEvents(events: List<ActivityEvent>): List<ActivityEvent> {
         if (events.isEmpty()) return emptyList()
-        val browserDates = events
-            .filter { ev ->
+
+        val browserIntervalsByDate = mutableMapOf<String, MutableList<TimeInterval>>()
+        for (ev in events) {
+            val isBrowser =
                 ev.eventSource == ActivityEventSource.BROWSER_EXTENSION.name ||
                     ev.platform == com.example.model.DevicePlatform.BROWSER.name
+            if (isBrowser && ev.startedAt > 0L && ev.endedAt > ev.startedAt) {
+                browserIntervalsByDate
+                    .getOrPut(ev.dateKey) { mutableListOf() }
+                    .add(TimeInterval(ev.startedAt, ev.endedAt))
             }
-            .map { it.dateKey }
-            .toSet()
+        }
+        val mergedBrowserByDate = browserIntervalsByDate.mapValues { (_, list) ->
+            mergeClosedIntervals(list)
+        }
 
         val seenKeys = HashSet<String>(events.size)
         val filtered = mutableListOf<ActivityEvent>()
 
         for (ev in events) {
+            val dedupeKey = ev.id.ifBlank {
+                "${ev.deviceId}|${ev.dateKey}|${ev.platform}|${ev.applicationIdentifier.lowercase()}|${ev.domain.lowercase()}|${ev.startedAt}"
+            }
+            if (!seenKeys.add(dedupeKey)) continue
+
             val isWindowsBrowserExe =
                 (ev.platform == com.example.model.DevicePlatform.WINDOWS.name ||
                     ev.eventSource == ActivityEventSource.WINDOWS_AGENT.name) &&
                     ev.applicationIdentifier.trim().lowercase() in WINDOWS_BROWSER_EXECUTABLES
-            if (isWindowsBrowserExe && ev.dateKey in browserDates) {
+
+            if (!isWindowsBrowserExe) {
+                filtered.add(ev)
                 continue
             }
-            val dedupeKey = ev.id.ifBlank {
-                "${ev.deviceId}|${ev.dateKey}|${ev.platform}|${ev.applicationIdentifier.lowercase()}|${ev.domain.lowercase()}|${ev.startedAt}"
+
+            val chromeIntervals = mergedBrowserByDate[ev.dateKey]
+            if (chromeIntervals.isNullOrEmpty() || ev.startedAt <= 0L || ev.endedAt <= ev.startedAt) {
+                filtered.add(ev.copy(durationSeconds = ev.durationSeconds.coerceIn(0L, 86400L)))
+                continue
             }
-            if (seenKeys.add(dedupeKey)) {
-                filtered.add(ev)
+
+            val sub = subtractIntervals(ev.startedAt, ev.endedAt, chromeIntervals)
+            val origSec = ev.durationSeconds.coerceIn(0L, 86400L)
+            val uncoveredSec = minOf(origSec, sub.uncoveredMs / 1000L)
+            if (uncoveredSec < 1L || sub.firstStart <= 0L || sub.lastEnd <= sub.firstStart) {
+                continue
             }
+            filtered.add(
+                ev.copy(
+                    startedAt = sub.firstStart,
+                    endedAt = sub.lastEnd,
+                    durationSeconds = uncoveredSec
+                )
+            )
         }
         return filtered
     }

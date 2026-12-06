@@ -12,6 +12,7 @@ import {
   signOutAndPurgeLocalData
 } from './lib/firebase';
 import {
+  clearOfflineQueue,
   detectOfflineOverlap,
   enqueueOfflineFocusRecord,
   FOCUS_HEARTBEAT_INTERVAL_MS,
@@ -196,7 +197,19 @@ export function App() {
 
   // Subscribe to Firestore + restore backup
   useEffect(() => {
-    if (!user) return;
+    if (!user) {
+      setOfflineQueue([]);
+      setLocalFocus(null);
+      setConflictNotice(null);
+      setPendingOverlap(null);
+      setSubjects([]);
+      setTopics([]);
+      setLogs([]);
+      setActivityEvents([]);
+      setDevices([]);
+      setActiveLease(null);
+      return;
+    }
     setOfflineQueue(loadOfflineQueue(user.uid));
 
     const backup = loadActiveFocusBackup(user.uid);
@@ -315,6 +328,11 @@ export function App() {
     if (queue.length === 0) return;
 
     const head = queue[0];
+    if (!head.userId || head.userId !== user.uid) {
+      removeOfflineFocusRecord(user.uid, head.sessionId);
+      setOfflineQueue(loadOfflineQueue(user.uid));
+      return;
+    }
     const overlap = detectOfflineOverlap(head, logs, activeLease);
     if (overlap.hasOverlap) {
       setPendingOverlap({ record: head, overlap });
@@ -502,6 +520,7 @@ export function App() {
 
     if (snap.offlineOnly || !isOnline) {
       enqueueOfflineFocusRecord(user.uid, {
+        userId: user.uid,
         sessionId: snap.sessionId,
         subjectId: snap.subjectId,
         subjectName: snap.subjectName,
@@ -542,6 +561,7 @@ export function App() {
     } catch (e) {
       if (isNetworkOfflineError(e)) {
         enqueueOfflineFocusRecord(user.uid, {
+          userId: user.uid,
           sessionId: snap.sessionId,
           subjectId: snap.subjectId,
           subjectName: snap.subjectName,
@@ -780,11 +800,18 @@ export function App() {
       {activeTab === 'settings' && (
         <SettingsPage
           profile={profile}
+          offlineQueueCount={offlineQueue.length}
           onSaveSettings={(patch) => updateUserProfileFields(user.uid, patch)}
-          onSignOut={async () => {
+          onSignOut={async (preserveOfflineQueue) => {
             saveActiveFocusBackup(user.uid, null);
             setLocalFocus(null);
-            await signOutAndPurgeLocalData();
+            if (!preserveOfflineQueue) {
+              clearOfflineQueue(user.uid);
+              setOfflineQueue([]);
+            }
+            await signOutAndPurgeLocalData(
+              preserveOfflineQueue ? { preserveOfflineQueueForUid: user.uid } : undefined
+            );
           }}
         />
       )}

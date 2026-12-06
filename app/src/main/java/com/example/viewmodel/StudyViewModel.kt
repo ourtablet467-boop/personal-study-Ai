@@ -760,6 +760,19 @@ class StudyViewModel(
                 refreshPlatformStatus(data.profile, data.appRules)
                 return@launch
             }
+            val regRes = repository.upsertDeviceRegistration(
+                deviceId = deviceId,
+                deviceName = timerPersistence?.getDeviceDisplayName() ?: "Android Device",
+                monitoringEnabled = data.profile.activityMonitorHookEnabled,
+                shieldEnabled = data.profile.appBlockHookEnabled,
+                monitoringPaused = platformBridge.isMonitoringPaused(),
+                permissionStatus = resolveDevicePermissionStatus(data.profile),
+                lastSeenAt = System.currentTimeMillis()
+            )
+            if (regRes.isFailure) {
+                _actionBanner.value = regRes.exceptionOrNull()?.localizedMessage ?: "This device is revoked or unable to sync."
+                return@launch
+            }
             val events = androidBridge.usageMonitor.buildDailyActivityEvents(
                 userId = currentUserId,
                 deviceId = deviceId,
@@ -769,15 +782,6 @@ class StudyViewModel(
             val res = repository.saveActivityEventsBatch(events)
             if (res.isSuccess) {
                 androidBridge.usageMonitor.markSynced()
-                repository.upsertDeviceRegistration(
-                    deviceId = deviceId,
-                    deviceName = timerPersistence?.getDeviceDisplayName() ?: "Android Device",
-                    monitoringEnabled = data.profile.activityMonitorHookEnabled,
-                    shieldEnabled = data.profile.appBlockHookEnabled,
-                    monitoringPaused = platformBridge.isMonitoringPaused(),
-                    permissionStatus = resolveDevicePermissionStatus(data.profile),
-                    lastSeenAt = System.currentTimeMillis()
-                )
                 refreshPlatformStatus(data.profile, data.appRules)
                 _actionBanner.value = "Synced ${events.size} foreground app summaries."
             } else {

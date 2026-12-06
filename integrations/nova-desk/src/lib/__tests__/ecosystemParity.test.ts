@@ -206,6 +206,7 @@ describe('NOVA Desk Cross-Platform Parity', () => {
 
     const overlap = detectOfflineOverlap(
       {
+        userId: 'u1',
         sessionId: 'offline_1',
         subjectId: 's1',
         subjectName: 'Physics',
@@ -242,5 +243,99 @@ describe('NOVA Desk Cross-Platform Parity', () => {
     expect(tierForXp(0).title).toBe('Iron');
     expect(tierForXp(1500).title).toBe('Gold');
     expect(tierForXp(9000).title).toBe('Infinity');
+  });
+
+  it('performs interval-based deduplication across Windows browser exes and Chrome Extension (8 edge cases)', () => {
+    const t0 = 1_765_000_000_000;
+    const mkWin = (id: string, app: string, start: number, end: number, dateKey = '2026-12-06'): ActivityEvent => ({
+      id,
+      userId: 'u1',
+      deviceId: 'win_1',
+      platform: 'WINDOWS',
+      applicationIdentifier: app,
+      domain: '',
+      activityCategory: app === 'obsidian.exe' ? 'STUDY' : 'DISTRACTION',
+      dateKey,
+      startedAt: start,
+      endedAt: end,
+      durationSeconds: start > 0 && end > start ? Math.floor((end - start) / 1000) : 300,
+      eventSource: 'WINDOWS_AGENT',
+      sessionId: ''
+    });
+    const mkExt = (id: string, domain: string, start: number, end: number, dateKey = '2026-12-06'): ActivityEvent => ({
+      id,
+      userId: 'u1',
+      deviceId: 'ext_1',
+      platform: 'BROWSER',
+      applicationIdentifier: domain,
+      domain,
+      activityCategory: 'STUDY',
+      dateKey,
+      startedAt: start,
+      endedAt: end,
+      durationSeconds: start > 0 && end > start ? Math.floor((end - start) / 1000) : 120,
+      eventSource: 'BROWSER_EXTENSION',
+      sessionId: ''
+    });
+
+    // 1. Full overlap -> suppressed
+    const c1 = deduplicateActivityEvents([
+      mkExt('e1', 'khan.org', t0, t0 + 600_000),
+      mkWin('w1', 'chrome.exe', t0, t0 + 600_000)
+    ]);
+    expect(c1.some((e) => e.id === 'w1')).toBe(false);
+
+    // 2. Partial overlap (Chrome 0..600s, Windows 0..1800s) -> 1200s remaining
+    const c2 = deduplicateActivityEvents([
+      mkExt('e2', 'khan.org', t0, t0 + 600_000),
+      mkWin('w2', 'chrome.exe', t0, t0 + 1_800_000)
+    ]);
+    expect(c2.find((e) => e.id === 'w2')?.durationSeconds).toBe(1200);
+
+    // 3. Disjoint same-day msedge.exe usage -> full 1800s preserved!
+    const c3 = deduplicateActivityEvents([
+      mkExt('e3', 'khan.org', t0, t0 + 600_000),
+      mkWin('w3', 'msedge.exe', t0 + 2_000_000, t0 + 3_800_000)
+    ]);
+    expect(c3.find((e) => e.id === 'w3')?.durationSeconds).toBe(1800);
+
+    // 4. Different dateKey -> untouched
+    const c4 = deduplicateActivityEvents([
+      mkExt('e4', 'khan.org', t0, t0 + 600_000, '2026-12-05'),
+      mkWin('w4', 'chrome.exe', t0, t0 + 600_000, '2026-12-06')
+    ]);
+    expect(c4.find((e) => e.id === 'w4')?.durationSeconds).toBe(600);
+
+    // 5. Multiple disjoint Chrome gaps inside one Windows block (1800s - 300s - 300s = 1200s)
+    const c5 = deduplicateActivityEvents([
+      mkExt('e5a', 'khan.org', t0 + 300_000, t0 + 600_000),
+      mkExt('e5b', 'docs.org', t0 + 900_000, t0 + 1_200_000),
+      mkWin('w5', 'chrome.exe', t0, t0 + 1_800_000)
+    ]);
+    expect(c5.find((e) => e.id === 'w5')?.durationSeconds).toBe(1200);
+
+    // 6. Overlapping Chrome segments merged cleanly before subtracting (1200s - [0..900s] = 300s)
+    const c6 = deduplicateActivityEvents([
+      mkExt('e6a', 'a.org', t0, t0 + 600_000),
+      mkExt('e6b', 'b.org', t0 + 300_000, t0 + 900_000),
+      mkWin('w6', 'chrome.exe', t0, t0 + 1_200_000)
+    ]);
+    expect(c6.find((e) => e.id === 'w6')?.durationSeconds).toBe(300);
+
+    // 7. Non-browser Windows app (obsidian.exe) overlapping Chrome stays intact
+    const c7 = deduplicateActivityEvents([
+      mkExt('e7', 'khan.org', t0, t0 + 1_800_000),
+      mkWin('w7', 'obsidian.exe', t0, t0 + 1_800_000)
+    ]);
+    expect(c7.find((e) => e.id === 'w7')?.durationSeconds).toBe(1800);
+
+    // 8. Zero/invalid timestamps handled safely without crashes or negative durations
+    const c8 = deduplicateActivityEvents([
+      mkExt('e8_bad', 'bad.org', 0, 0),
+      mkWin('w8_bad', 'chrome.exe', -10, -5),
+      mkWin('w8_valid', 'firefox.exe', t0, t0 + 300_000)
+    ]);
+    expect(c8.find((e) => e.id === 'w8_bad')?.durationSeconds).toBe(300);
+    expect(c8.find((e) => e.id === 'w8_valid')?.durationSeconds).toBe(300);
   });
 });

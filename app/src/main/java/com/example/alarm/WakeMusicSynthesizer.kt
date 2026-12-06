@@ -243,13 +243,314 @@ class WakeMusicSynthesizer(private val context: Context) {
     }
 }
 
+enum class WakeAudioPhase {
+    IDLE,
+    RINGING,
+    LIGHT_ROUTINE_AMBIENCE,
+    DARKNESS_REMINDER,
+    COMPLETED
+}
+
+data class WakeAudioDirective(
+    val shouldStartPlayback: Boolean = false,
+    val shouldStopAll: Boolean = false,
+    val isAlertRingMode: Boolean = false,
+    val allowVibration: Boolean = false,
+    val phase: WakeAudioPhase = WakeAudioPhase.IDLE,
+    val isMuted: Boolean = false
+)
+
+/**
+ * Pure, deterministic state machine governing live wake-alarm audio phases so Activity rotation,
+ * mute/unmute, light-routine ambience transition, darkness re-trigger, and completion stay consistent.
+ */
+class WakeAlarmAudioStateMachine {
+    var activeTriggerEpochMs: Long? = null
+        private set
+    var currentPhase: WakeAudioPhase = WakeAudioPhase.IDLE
+        private set
+    var isMuted: Boolean = false
+        private set
+    var isPlaybackActive: Boolean = false
+        private set
+    var isCurrentPlaybackAlertMode: Boolean = false
+        private set
+    var isVibrationActive: Boolean = false
+        private set
+
+    @Synchronized
+    fun onAlarmTriggered(
+        triggerEpochMs: Long,
+        musicEnabled: Boolean,
+        vibrationEnabled: Boolean
+    ): WakeAudioDirective {
+        // Idempotent re-entry for same alarm trigger (e.g. Activity rotation/re-launch): never reset mute or restart audio
+        if (triggerEpochMs > 0L && activeTriggerEpochMs == triggerEpochMs && currentPhase != WakeAudioPhase.IDLE) {
+            return WakeAudioDirective(
+                shouldStartPlayback = false,
+                shouldStopAll = false,
+                isAlertRingMode = currentPhase == WakeAudioPhase.RINGING || currentPhase == WakeAudioPhase.DARKNESS_REMINDER,
+                allowVibration = !isMuted && vibrationEnabled && (currentPhase == WakeAudioPhase.RINGING || currentPhase == WakeAudioPhase.DARKNESS_REMINDER),
+                phase = currentPhase,
+                isMuted = isMuted
+            )
+        }
+
+        activeTriggerEpochMs = triggerEpochMs
+        currentPhase = WakeAudioPhase.RINGING
+        isMuted = false
+        val play = musicEnabled
+        val vib = vibrationEnabled
+        isPlaybackActive = play
+        isCurrentPlaybackAlertMode = true
+        isVibrationActive = vib
+        return WakeAudioDirective(
+            shouldStartPlayback = play || vib,
+            shouldStopAll = false,
+            isAlertRingMode = true,
+            allowVibration = vib,
+            phase = currentPhase,
+            isMuted = false
+        )
+    }
+
+    @Synchronized
+    fun ensureActivitySynced(
+        triggerEpochMs: Long,
+        musicEnabled: Boolean,
+        vibrationEnabled: Boolean
+    ): WakeAudioDirective {
+        if (triggerEpochMs > 0L && activeTriggerEpochMs == triggerEpochMs && currentPhase != WakeAudioPhase.IDLE) {
+            return WakeAudioDirective(
+                shouldStartPlayback = false,
+                shouldStopAll = false,
+                isAlertRingMode = currentPhase == WakeAudioPhase.RINGING || currentPhase == WakeAudioPhase.DARKNESS_REMINDER,
+                allowVibration = isVibrationActive,
+                phase = currentPhase,
+                isMuted = isMuted
+            )
+        }
+        return onAlarmTriggered(triggerEpochMs, musicEnabled, vibrationEnabled)
+    }
+
+    @Synchronized
+    fun onStartLightRoutine(
+        triggerEpochMs: Long,
+        musicEnabled: Boolean
+    ): WakeAudioDirective {
+        if (currentPhase == WakeAudioPhase.COMPLETED) {
+            return WakeAudioDirective(phase = currentPhase, isMuted = isMuted)
+        }
+        if (activeTriggerEpochMs == null && triggerEpochMs > 0L) {
+            activeTriggerEpochMs = triggerEpochMs
+        }
+        if (currentPhase == WakeAudioPhase.LIGHT_ROUTINE_AMBIENCE) {
+            return WakeAudioDirective(
+                shouldStartPlayback = false,
+                shouldStopAll = false,
+                isAlertRingMode = false,
+                allowVibration = false,
+                phase = currentPhase,
+                isMuted = isMuted
+            )
+        }
+        currentPhase = WakeAudioPhase.LIGHT_ROUTINE_AMBIENCE
+        if (isMuted) {
+            isPlaybackActive = false
+            isVibrationActive = false
+            return WakeAudioDirective(
+                shouldStartPlayback = false,
+                shouldStopAll = true,
+                isAlertRingMode = false,
+                allowVibration = false,
+                phase = currentPhase,
+                isMuted = true
+            )
+        }
+        isPlaybackActive = musicEnabled
+        isCurrentPlaybackAlertMode = false
+        isVibrationActive = false
+        return WakeAudioDirective(
+            shouldStartPlayback = musicEnabled,
+            shouldStopAll = !musicEnabled,
+            isAlertRingMode = false,
+            allowVibration = false,
+            phase = currentPhase,
+            isMuted = false
+        )
+    }
+
+    @Synchronized
+    fun onDarknessRetrigger(
+        triggerEpochMs: Long,
+        musicEnabled: Boolean,
+        vibrationEnabled: Boolean
+    ): WakeAudioDirective {
+        if (currentPhase == WakeAudioPhase.COMPLETED || currentPhase == WakeAudioPhase.IDLE) {
+            return WakeAudioDirective(phase = currentPhase, isMuted = isMuted)
+        }
+        if (activeTriggerEpochMs == null && triggerEpochMs > 0L) {
+            activeTriggerEpochMs = triggerEpochMs
+        }
+        val alreadyReminder = currentPhase == WakeAudioPhase.DARKNESS_REMINDER
+        currentPhase = WakeAudioPhase.DARKNESS_REMINDER
+        if (isMuted || alreadyReminder) {
+            return WakeAudioDirective(
+                shouldStartPlayback = false,
+                shouldStopAll = isMuted,
+                isAlertRingMode = true,
+                allowVibration = !isMuted && vibrationEnabled,
+                phase = currentPhase,
+                isMuted = isMuted
+            )
+        }
+        isPlaybackActive = musicEnabled
+        isCurrentPlaybackAlertMode = true
+        isVibrationActive = vibrationEnabled
+        return WakeAudioDirective(
+            shouldStartPlayback = musicEnabled || vibrationEnabled,
+            shouldStopAll = false,
+            isAlertRingMode = true,
+            allowVibration = vibrationEnabled,
+            phase = currentPhase,
+            isMuted = false
+        )
+    }
+
+    @Synchronized
+    fun setMuted(
+        silenced: Boolean,
+        musicEnabled: Boolean,
+        vibrationEnabled: Boolean
+    ): WakeAudioDirective {
+        isMuted = silenced
+        if (silenced || currentPhase == WakeAudioPhase.IDLE || currentPhase == WakeAudioPhase.COMPLETED) {
+            isPlaybackActive = false
+            isVibrationActive = false
+            return WakeAudioDirective(
+                shouldStartPlayback = false,
+                shouldStopAll = true,
+                isAlertRingMode = false,
+                allowVibration = false,
+                phase = currentPhase,
+                isMuted = isMuted
+            )
+        }
+        val alertMode = currentPhase == WakeAudioPhase.RINGING || currentPhase == WakeAudioPhase.DARKNESS_REMINDER
+        val vib = alertMode && vibrationEnabled
+        val play = musicEnabled
+        isPlaybackActive = play
+        isCurrentPlaybackAlertMode = alertMode
+        isVibrationActive = vib
+        return WakeAudioDirective(
+            shouldStartPlayback = play || vib,
+            shouldStopAll = !play && !vib,
+            isAlertRingMode = alertMode,
+            allowVibration = vib,
+            phase = currentPhase,
+            isMuted = false
+        )
+    }
+
+    @Synchronized
+    fun onComplete(): WakeAudioDirective {
+        currentPhase = WakeAudioPhase.COMPLETED
+        isMuted = false
+        isPlaybackActive = false
+        isCurrentPlaybackAlertMode = false
+        isVibrationActive = false
+        return WakeAudioDirective(
+            shouldStartPlayback = false,
+            shouldStopAll = true,
+            phase = WakeAudioPhase.COMPLETED,
+            isMuted = false
+        )
+    }
+
+    @Synchronized
+    fun onDismissOrSnooze(): WakeAudioDirective {
+        activeTriggerEpochMs = null
+        currentPhase = WakeAudioPhase.IDLE
+        isMuted = false
+        isPlaybackActive = false
+        isCurrentPlaybackAlertMode = false
+        isVibrationActive = false
+        return WakeAudioDirective(
+            shouldStartPlayback = false,
+            shouldStopAll = true,
+            phase = WakeAudioPhase.IDLE,
+            isMuted = false
+        )
+    }
+}
+
 /**
  * Coordinates alarm playback & gentle haptic vibration across WakeAlarmActivity and
  * WakeAlarmReceiver notification actions so Dismiss/Snooze always stop audio & vibration cleanly.
+ * Preview playback uses an isolated synthesizer instance so it never mutates a live alarm session.
  */
 object WakeAlarmPlaybackController {
 
+    private val stateMachine = WakeAlarmAudioStateMachine()
     @Volatile private var activeSynth: WakeMusicSynthesizer? = null
+    @Volatile private var previewSynth: WakeMusicSynthesizer? = null
+
+    val currentPhase: WakeAudioPhase
+        get() = stateMachine.currentPhase
+
+    fun isMutedForTrigger(triggerEpochMs: Long): Boolean {
+        return stateMachine.activeTriggerEpochMs == triggerEpochMs && stateMachine.isMuted
+    }
+
+    fun onAlarmTriggered(context: Context, triggerEpochMs: Long, config: WakeAlarmConfig) {
+        val directive = stateMachine.onAlarmTriggered(
+            triggerEpochMs = triggerEpochMs,
+            musicEnabled = config.musicEnabled,
+            vibrationEnabled = config.vibrationEnabled
+        )
+        applyDirective(context, directive, config)
+    }
+
+    fun ensureActivitySynced(context: Context, triggerEpochMs: Long, config: WakeAlarmConfig) {
+        val directive = stateMachine.ensureActivitySynced(
+            triggerEpochMs = triggerEpochMs,
+            musicEnabled = config.musicEnabled,
+            vibrationEnabled = config.vibrationEnabled
+        )
+        applyDirective(context, directive, config)
+    }
+
+    fun transitionToLightAmbience(context: Context, triggerEpochMs: Long, config: WakeAlarmConfig) {
+        val directive = stateMachine.onStartLightRoutine(
+            triggerEpochMs = triggerEpochMs,
+            musicEnabled = config.musicEnabled
+        )
+        applyDirective(context, directive, config)
+    }
+
+    fun onDarknessRetrigger(context: Context, triggerEpochMs: Long, config: WakeAlarmConfig) {
+        val directive = stateMachine.onDarknessRetrigger(
+            triggerEpochMs = triggerEpochMs,
+            musicEnabled = config.musicEnabled,
+            vibrationEnabled = config.vibrationEnabled
+        )
+        applyDirective(context, directive, config)
+    }
+
+    fun setMuted(context: Context, silenced: Boolean, config: WakeAlarmConfig) {
+        val directive = stateMachine.setMuted(
+            silenced = silenced,
+            musicEnabled = config.musicEnabled,
+            vibrationEnabled = config.vibrationEnabled
+        )
+        applyDirective(context, directive, config)
+    }
+
+    fun completeRoutine(context: Context) {
+        stateMachine.onComplete()
+        stopAudioOnly()
+        stopVibration(context.applicationContext)
+    }
 
     fun startAlert(
         context: Context,
@@ -272,6 +573,39 @@ object WakeAlarmPlaybackController {
         }
     }
 
+    fun startPreviewAudio(context: Context, track: WakeMusicTrack, volumePercent: Int, musicEnabled: Boolean) {
+        stopPreviewAudio()
+        if (!musicEnabled || track == WakeMusicTrack.SILENT) return
+        val synth = WakeMusicSynthesizer(context.applicationContext)
+        previewSynth = synth
+        synth.startLoop(track, volumePercent, isAlertRingMode = false)
+    }
+
+    fun stopPreviewAudio() {
+        previewSynth?.stop()
+        previewSynth = null
+    }
+
+    private fun applyDirective(context: Context, directive: WakeAudioDirective, config: WakeAlarmConfig) {
+        if (directive.shouldStopAll) {
+            stopAudioOnly()
+            stopVibration(context.applicationContext)
+            return
+        }
+        if (directive.shouldStartPlayback) {
+            startAlert(
+                context = context,
+                track = config.musicTrack,
+                volumePercent = config.musicVolumePercent,
+                musicEnabled = config.musicEnabled,
+                vibrationEnabled = directive.allowVibration,
+                isAlertRingMode = directive.isAlertRingMode
+            )
+        } else if (!directive.allowVibration && directive.phase == WakeAudioPhase.LIGHT_ROUTINE_AMBIENCE) {
+            stopVibration(context.applicationContext)
+        }
+    }
+
     fun updateVolume(volumePercent: Int) {
         activeSynth?.updateVolume(volumePercent)
     }
@@ -282,6 +616,7 @@ object WakeAlarmPlaybackController {
     }
 
     fun stopAll(context: Context) {
+        stateMachine.onDismissOrSnooze()
         stopAudioOnly()
         stopVibration(context.applicationContext)
     }

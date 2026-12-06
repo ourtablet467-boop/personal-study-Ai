@@ -136,7 +136,29 @@ export async function signInWithGoogleDesk(): Promise<User | null> {
   }
 }
 
-export async function signOutAndPurgeLocalData(): Promise<void> {
+export interface SignOutPurgeOptions {
+  preserveOfflineQueueForUid?: string | null;
+}
+
+export function purgeDeskLocalStorageOnSignOut(
+  storage: Pick<Storage, 'length' | 'key' | 'removeItem'> | undefined,
+  options?: SignOutPurgeOptions
+): void {
+  if (!storage) return;
+  const preserveKey = options?.preserveOfflineQueueForUid
+    ? `nova_desk_offline_queue_${options.preserveOfflineQueueForUid}`
+    : null;
+  const keysToRemove: string[] = [];
+  for (let i = 0; i < storage.length; i++) {
+    const k = storage.key(i);
+    if (k && k.startsWith('nova_desk_') && k !== DEVICE_ID_KEY && k !== preserveKey) {
+      keysToRemove.push(k);
+    }
+  }
+  keysToRemove.forEach((k) => storage.removeItem(k));
+}
+
+export async function signOutAndPurgeLocalData(options?: SignOutPurgeOptions): Promise<void> {
   const clients = getFirebaseClients();
   if (clients) {
     try {
@@ -160,14 +182,7 @@ export async function signOutAndPurgeLocalData(): Promise<void> {
     // ignore SW purge errors
   }
   try {
-    const keysToRemove: string[] = [];
-    for (let i = 0; i < window.localStorage.length; i++) {
-      const k = window.localStorage.key(i);
-      if (k && k.startsWith('nova_desk_') && k !== DEVICE_ID_KEY) {
-        keysToRemove.push(k);
-      }
-    }
-    keysToRemove.forEach((k) => window.localStorage.removeItem(k));
+    purgeDeskLocalStorageOnSignOut(window.localStorage, options);
   } catch {
     // ignore
   }

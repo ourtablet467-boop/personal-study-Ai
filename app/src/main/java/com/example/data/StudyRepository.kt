@@ -62,6 +62,33 @@ class StudyRepository(
         const val FOCUS_LEASE_TTL_MS = 90_000L
         const val DEVICE_SCHEMA_VERSION = 2L
         const val ANDROID_APP_VERSION = "1.0.0"
+        const val MAX_CHAPTER_LENGTH = 300
+        const val MAX_TOPIC_LENGTH = 500
+    }
+
+    private suspend fun ensureActiveDeviceRegistered(
+        uid: String,
+        deviceId: String,
+        deviceName: String = "Android Device"
+    ): Result<Unit> {
+        val safeId = deviceId.trim().ifBlank { "android_device" }.take(120)
+        val docRef = db.collection("users").document(uid).collection("devices").document(safeId)
+        val snap = docRef.get().await()
+        if (snap.exists()) {
+            val revokedAt = snap.getLong("revokedAt") ?: 0L
+            if (revokedAt > 0L) {
+                return Result.failure(IllegalStateException("This device was revoked and cannot sync."))
+            }
+            return Result.success(Unit)
+        }
+        return upsertDeviceRegistration(
+            deviceId = safeId,
+            deviceName = deviceName,
+            monitoringEnabled = false,
+            shieldEnabled = false,
+            monitoringPaused = false,
+            permissionStatus = DevicePermissionStatus.UNAVAILABLE
+        )
     }
 
     private fun isOfflineNetworkError(error: Throwable): Boolean {
@@ -486,9 +513,11 @@ class StudyRepository(
         return try {
             val activeUid = requireUserId()
             require(subjectId.isNotBlank()) { "Select a subject first" }
-            val cleanTopic = topicTitle.trim().take(120)
+            val cleanTopic = topicTitle.trim()
             require(cleanTopic.isNotEmpty()) { "Topic title cannot be blank" }
-            val cleanChapter = chapterTitle.trim().take(100)
+            require(cleanTopic.length <= MAX_TOPIC_LENGTH) { "Topic title must be $MAX_TOPIC_LENGTH characters or fewer" }
+            val cleanChapter = chapterTitle.trim()
+            require(cleanChapter.length <= MAX_CHAPTER_LENGTH) { "Chapter title must be $MAX_CHAPTER_LENGTH characters or fewer" }
             val docRef = db.collection("users").document(activeUid).collection("topics").document()
             path = docRef.path
             val payload = mapOf(
@@ -585,6 +614,12 @@ class StudyRepository(
                 logsCol.document()
             }
             path = docRef.path
+            if (sessionId.isNotBlank()) {
+                val existingSnap = docRef.get().await()
+                if (existingSnap.exists()) {
+                    return Result.success(Unit)
+                }
+            }
             val payload = mapOf(
                 "userId" to activeUid,
                 "subjectId" to subjectId,
@@ -776,6 +811,16 @@ class StudyRepository(
         val path = leaseRef.path
 
         return try {
+            val devRegCheck = ensureActiveDeviceRegistered(
+                uid = uid,
+                deviceId = safeDeviceId,
+                deviceName = localDeviceName.trim().ifBlank { "Android Device" }
+            )
+            if (devRegCheck.isFailure) {
+                return FocusLeaseOutcome.Error(
+                    devRegCheck.exceptionOrNull()?.localizedMessage ?: "Device is not authorized to hold a focus lease."
+                )
+            }
             db.runTransaction { tx ->
                 val snap = tx.get(leaseRef)
                 val nowMs = System.currentTimeMillis()
@@ -1015,6 +1060,8 @@ class StudyRepository(
         return try {
             val activeUid = requireUserId()
             require(safeSessionId.isNotBlank()) { "Session ID required" }
+            val devCheck = ensureActiveDeviceRegistered(activeUid, record.deviceId, "Android Device")
+            if (devCheck.isFailure) return devCheck
             val docRef = db.collection("users").document(activeUid)
                 .collection("activeSessions").document(safeSessionId)
             val snap = docRef.get().await()
@@ -1082,38 +1129,67 @@ class StudyRepository(
         val path = "users/${uid ?: "unauthenticated"}/activityEvents"
         return try {
             val activeUid = requireUserId()
+            for (distinctDeviceId in events.map { it.deviceId.ifBlank { "android_device" } }.distinct()) {
+                val devCheck = ensureActiveDeviceRegistered(activeUid, distinctDeviceId, "Android Device")
+                if (devCheck.isFailure) return Result.failure(devCheck.exceptionOrNull()!!)
+            }
             val col = db.collection("users").document(activeUid).collection("activityEvents")
             var written = 0
             events.chunked(20).forEach { chunk ->
                 val batch = db.batch()
+                var opsInBatch = 0
                 chunk.forEach { ev ->
                     val safeApp = ev.applicationIdentifier.replace(Regex("[^a-zA-Z0-9_\\-.]"), "_").take(64)
                     val safeDev = ev.deviceId.replace(Regex("[^a-zA-Z0-9_\\-.]"), "_").take(32)
                     val docId = ev.id.ifBlank { "${safeDev}_${ev.dateKey}_${ev.startedAt}_${safeApp}" }.take(120)
                     val ref = col.document(docId)
-                    batch.set(
-                        ref,
-                        mapOf(
-                            "userId" to activeUid,
-                            "deviceId" to ev.deviceId.take(120),
-                            "platform" to ev.platform,
-                            "applicationIdentifier" to ev.applicationIdentifier.take(160),
-                            "domain" to ev.domain.take(160),
-                            "activityCategory" to ev.activityCategory,
-                            "dateKey" to ev.dateKey,
-                            "startedAt" to ev.startedAt.coerceAtLeast(0L),
-                            "endedAt" to ev.endedAt.coerceAtLeast(ev.startedAt),
-                            "durationSeconds" to ev.durationSeconds.coerceIn(1L, 86400L),
-                            "eventSource" to ev.eventSource,
-                            "sessionId" to ev.sessionId.take(120),
-                            "syncTimestamp" to FieldValue.serverTimestamp(),
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
+                    val existingSnap = ref.get().await()
+                    val clampedDur = ev.durationSeconds.coerceIn(1L, 86400L)
+                    val clampedStart = ev.startedAt.coerceAtLeast(0L)
+                    val clampedEnd = ev.endedAt.coerceAtLeast(clampedStart)
+                    if (existingSnap.exists()) {
+                        val prevEnded = existingSnap.getLong("endedAt") ?: clampedStart
+                        val prevDur = existingSnap.getLong("durationSeconds") ?: 1L
+                        val nextEnded = maxOf(prevEnded, clampedEnd)
+                        val nextDur = maxOf(prevDur, clampedDur).coerceIn(1L, 86400L)
+                        batch.update(
+                            ref,
+                            mapOf(
+                                "activityCategory" to ev.activityCategory,
+                                "endedAt" to nextEnded,
+                                "durationSeconds" to nextDur,
+                                "syncTimestamp" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
                         )
-                    )
+                    } else {
+                        batch.set(
+                            ref,
+                            mapOf(
+                                "userId" to activeUid,
+                                "deviceId" to ev.deviceId.take(120),
+                                "platform" to ev.platform,
+                                "applicationIdentifier" to ev.applicationIdentifier.take(160),
+                                "domain" to ev.domain.take(160),
+                                "activityCategory" to ev.activityCategory,
+                                "dateKey" to ev.dateKey,
+                                "startedAt" to clampedStart,
+                                "endedAt" to clampedEnd,
+                                "durationSeconds" to clampedDur,
+                                "eventSource" to ev.eventSource,
+                                "sessionId" to ev.sessionId.take(120),
+                                "syncTimestamp" to FieldValue.serverTimestamp(),
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                    opsInBatch++
                     written++
                 }
-                batch.commit().await()
+                if (opsInBatch > 0) {
+                    batch.commit().await()
+                }
             }
             Result.success(written)
         } catch (e: CancellationException) {
