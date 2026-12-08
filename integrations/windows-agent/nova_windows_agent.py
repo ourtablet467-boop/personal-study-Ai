@@ -23,6 +23,9 @@ from config_schema import (
     default_db_path,
     load_config,
 )
+from crypto_identity import WindowsIdentityManager
+from lan_sync_server import LanSyncServer
+from local_bridge_server import LocalBridgeServer
 from native_host import run_native_host_stdio
 from queue_store import QueueStore
 from shield_overlay import ShieldOverlayController
@@ -60,6 +63,30 @@ def run_daemon(
 ) -> int:
     stop_event = threading.Event()
     resolved_dir = data_dir or Path(cfg.get("data_dir") or default_data_dir())
+    ident_mgr = WindowsIdentityManager(
+        resolved_dir,
+        device_name=str(cfg.get("device_name") or "HP EliteBook G6"),
+    )
+    identity = ident_mgr.get_or_create_identity(str(cfg.get("device_id") or ""))
+
+    lan_server = LanSyncServer(
+        identity_manager=ident_mgr,
+        port=int(cfg.get("lan_port") or 47832),
+    )
+    bridge_server = LocalBridgeServer(
+        identity_manager=ident_mgr,
+        store=store,
+        lan_port_fn=lambda: lan_server.bound_port,
+        port=int(cfg.get("bridge_port") or 47831),
+    )
+    if not once:
+        lan_port = lan_server.start()
+        bridge_port = bridge_server.start()
+        log_companion_message(
+            resolved_dir,
+            f"Unified identity={identity.device_id} bridge=127.0.0.1:{bridge_port} lan=0.0.0.0:{lan_port}",
+        )
+
     overlay = ShieldOverlayController(enable_gui=with_overlay)
     tray = TrayController(
         store=store,
@@ -72,14 +99,14 @@ def run_daemon(
 
     monitor = ActivityMonitor(
         store=store,
-        device_id=cfg["device_id"],
+        device_id=identity.device_id,
         poll_interval_seconds=cfg["poll_interval_seconds"],
         idle_threshold_seconds=cfg["idle_threshold_seconds"],
         custom_rules=cfg.get("rules", {}),
     )
 
     poll_sec = int(cfg["poll_interval_seconds"])
-    log_companion_message(resolved_dir, f"NOVA Windows Companion v{AGENT_VERSION} active (device={cfg['device_id']}).")
+    log_companion_message(resolved_dir, f"NOVA Windows Companion v{AGENT_VERSION} active (device={identity.device_id}).")
 
     try:
         while not stop_event.is_set():
@@ -100,6 +127,8 @@ def run_daemon(
         log_companion_message(resolved_dir, f"Daemon loop error: {err}\n{traceback.format_exc()}")
         return 1
     finally:
+        bridge_server.stop()
+        lan_server.stop()
         overlay.disarm()
         tray.quit()
         store.close()

@@ -87,9 +87,21 @@ fun ProgressScreen(
 ) {
     var showLogDialog by remember { mutableStateOf(false) }
     var timelineFilter by remember { mutableStateOf("ALL") }
+    var selectedPeriod by remember { mutableStateOf("WEEK") }
+
+    val periodMinutes = remember(data, selectedPeriod) {
+        when (selectedPeriod) {
+            "DAY" -> data.todayStudiedMinutes
+            "WEEK" -> data.totalStudiedMinutesThisWeek
+            "MONTH" -> data.analytics.thirtyDayPoints.sumOf { it.studiedMinutes }
+            else -> (data.studyLogs.sumOf { it.effectiveStudySeconds() } / 60L).toInt()
+        }
+    }
 
     BoxWithConstraints(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("statistics_screen"),
         contentAlignment = Alignment.TopCenter
     ) {
         val isWide = maxWidth >= 780.dp
@@ -101,7 +113,7 @@ fun ProgressScreen(
                 .fillMaxSize()
                 .verticalScroll(scrollState)
                 .padding(horizontal = 24.dp, vertical = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp)
+            verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -110,12 +122,12 @@ fun ProgressScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Study Progress",
+                        text = "Statistics",
                         style = MaterialTheme.typography.headlineMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "7-day & 30-day metrics separating verified focus, manual logs, and cross-device telemetry.",
+                        text = "${formatMinutesCompact(periodMinutes)} total (${selectedPeriod.lowercase()}) • Verified focus, manual logs & cross-device telemetry.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -128,6 +140,17 @@ fun ProgressScreen(
                     Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Log Session")
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("DAY" to "Day", "WEEK" to "Week", "MONTH" to "Month", "YEAR" to "Year").forEach { (key, label) ->
+                    FilterChip(
+                        selected = selectedPeriod == key,
+                        onClick = { selectedPeriod = key },
+                        label = { Text(label) },
+                        modifier = Modifier.testTag("stats_period_$key")
+                    )
                 }
             }
 

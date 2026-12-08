@@ -39,12 +39,22 @@ object FocusShieldPolicy {
         sessionArmed: Boolean,
         blockedPackages: Set<String>,
         bypassUntilEpochMs: Long,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        strictWhitelistMode: Boolean = false,
+        allowedPackages: Set<String> = emptySet(),
+        selfPackageName: String = ""
     ): Boolean {
         if (!masterEnabled || !sessionArmed) return false
         if (nowMs < bypassUntilEpochMs) return false
         val pkg = packageName.lowercase().trim()
+        if (selfPackageName.isNotBlank() && pkg == selfPackageName.lowercase().trim()) return false
         if (isSafelistedPackage(pkg)) return false
+        if (strictWhitelistMode) {
+            return allowedPackages.none { it.equals(pkg, ignoreCase = true) }
+        }
+        if (allowedPackages.any { it.equals(pkg, ignoreCase = true) }) {
+            return false
+        }
         return blockedPackages.any { it.equals(pkg, ignoreCase = true) }
     }
 

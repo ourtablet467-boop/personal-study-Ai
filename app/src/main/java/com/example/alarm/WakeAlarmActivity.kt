@@ -332,13 +332,6 @@ fun WakeAlarmScreen(
     val scope = rememberCoroutineScope()
 
     val isBangla = config.language == AppLanguage.BN
-    var showEmergencyConfirmDialog by rememberSaveable { mutableStateOf(false) }
-
-    var audioSilenced by rememberSaveable(triggerEpochMs, isPreview) {
-        mutableStateOf(
-            if (isPreview) false else WakeAlarmPlaybackController.isMutedForTrigger(triggerEpochMs)
-        )
-    }
 
     val tracker = remember(config.alarmId, config.lightThresholdLux, config.lightRoutineMinutes, hasLightSensor, triggerEpochMs) {
         LightConfirmationTracker(
@@ -371,7 +364,7 @@ fun WakeAlarmScreen(
 
     // Preview audio when preview launches
     LaunchedEffect(isPreview, config.alarmSoundUri, config.alarmVolumePercent) {
-        if (isPreview && !audioSilenced) {
+        if (isPreview) {
             WakeAlarmPlaybackController.startPreviewAudio(
                 context = context,
                 track = WakeMusicTrack.DAWN_CHIMES,
@@ -470,12 +463,14 @@ fun WakeAlarmScreen(
         }
     }
 
-    // Back button exits preview cleanly; on live alarm, prompts emergency override dialog instead of silently escaping
+    // Back button exits preview cleanly; on live alarm, triggers Clock-style Snooze (if available) instead of silent escape
     BackHandler(enabled = true) {
         if (isPreview) {
             onEmergencyOverride(false)
+        } else if (config.maxSnoozes > 0 && snoozeCountUsed < config.maxSnoozes) {
+            onSnooze()
         } else {
-            showEmergencyConfirmDialog = true
+            onEmergencyOverride(false)
         }
     }
 
@@ -701,7 +696,7 @@ fun WakeAlarmScreen(
                                         routineStarted = true
                                         tracker.onMonitoringResumed(System.currentTimeMillis())
                                         onStartLightRoutineService()
-                                        if (isPreview && config.musicEnabled && !audioSilenced) {
+                                        if (isPreview && config.musicEnabled) {
                                             WakeAlarmPlaybackController.startPreviewAudio(
                                                 context = context,
                                                 track = config.musicTrack,
@@ -874,71 +869,39 @@ fun WakeAlarmScreen(
                     }
                 }
 
-                // Controls: Silence / Snooze / Deliberate Emergency Override (NO casual 1-tap Dismiss!)
+                // Clean Clock-Style Alarm Controls (Dismiss + Snooze — no cluttered Silence or Emergency Override cards)
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("wake_emergency_controls_card"),
-                    shape = RoundedCornerShape(20.dp),
-                    color = Color(0xFF14212C),
-                    border = BorderStroke(1.dp, Color(0xFF33495B))
+                        .testTag("wake_clock_controls_card"),
+                    shape = RoundedCornerShape(24.dp),
+                    color = Color(0xFF14171C),
+                    border = BorderStroke(1.dp, Color(0xFF2B313C))
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Text(
-                            text = if (isBangla) "অডিও ও জরুরি কন্ট্রোল" else "Audio & Emergency Controls",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = secondaryInk
-                        )
-
+                        val snoozesLeft = (config.maxSnoozes - snoozeCountUsed).coerceAtLeast(0)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            OutlinedButton(
-                                onClick = {
-                                    val next = !audioSilenced
-                                    audioSilenced = next
-                                    onSilenceToggle(next)
-                                },
-                                border = BorderStroke(1.5.dp, skyHi),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = primaryInk),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("alarm_silence_button")
-                            ) {
-                                Icon(
-                                    imageVector = if (audioSilenced) {
-                                        Icons.AutoMirrored.Rounded.VolumeUp
-                                    } else {
-                                        Icons.AutoMirrored.Rounded.VolumeOff
-                                    },
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(if (audioSilenced) "Unmute" else "Silence")
-                            }
-
-                            val snoozesLeft = (config.maxSnoozes - snoozeCountUsed).coerceAtLeast(0)
                             OutlinedButton(
                                 onClick = onSnooze,
                                 enabled = !isPreview && snoozesLeft > 0,
                                 border = BorderStroke(
-                                    1.5.dp,
-                                    if (!isPreview && snoozesLeft > 0) goldHi else Color(0xFF4A5D6C)
+                                    1.dp,
+                                    if (!isPreview && snoozesLeft > 0) Color(0xFF475060) else Color(0xFF2B313C)
                                 ),
+                                shape = RoundedCornerShape(999.dp),
                                 colors = ButtonDefaults.outlinedButtonColors(
-                                    contentColor = goldHi,
-                                    disabledContentColor = Color(0xFF8FA3B2)
+                                    contentColor = primaryInk,
+                                    disabledContentColor = Color(0xFF6B7484)
                                 ),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(48.dp)
+                                    .height(54.dp)
                                     .testTag("alarm_snooze_button")
                             ) {
                                 Icon(Icons.Rounded.Snooze, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -947,44 +910,39 @@ fun WakeAlarmScreen(
                                     text = if (isPreview) {
                                         "Snooze (${config.snoozeMinutes}m)"
                                     } else if (snoozesLeft > 0) {
-                                        "Snooze ${config.snoozeMinutes}m ($snoozesLeft)"
+                                        "Snooze ${config.snoozeMinutes}m"
                                     } else {
-                                        "No Snoozes Left"
-                                    }
+                                        "No Snooze"
+                                    },
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             }
-                        }
 
-                        if (isPreview) {
                             Button(
-                                onClick = { onEmergencyOverride(false) },
+                                onClick = {
+                                    tracker.markEmergencyOverride()
+                                    onEmergencyOverride(false)
+                                },
+                                shape = RoundedCornerShape(999.dp),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color(0xFFB71C1C),
-                                    contentColor = Color.White
+                                    containerColor = Color(0xFFFF8F3D),
+                                    contentColor = Color(0xFF0B0D10)
                                 ),
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(50.dp)
-                                    .testTag("alarm_exit_preview_button")
+                                    .weight(1.3f)
+                                    .height(54.dp)
+                                    .testTag(if (isPreview) "alarm_exit_preview_button" else "alarm_dismiss_button")
                             ) {
-                                Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(20.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Exit Preview", fontWeight = FontWeight.Bold)
-                            }
-                        } else {
-                            OutlinedButton(
-                                onClick = { showEmergencyConfirmDialog = true },
-                                border = BorderStroke(1.5.dp, Color(0xFFFF8A8A)),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFFFB8B8)),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(50.dp)
-                                    .testTag("alarm_emergency_override_button")
-                            ) {
-                                Icon(Icons.Rounded.WarningAmber, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = if (isBangla) "জরুরি ওভাররাইড (নিশ্চিতকরণ প্রয়োজন)" else "Emergency Override (Confirmation Required)",
+                                    text = if (isPreview) {
+                                        "Exit Preview"
+                                    } else if (isBangla) {
+                                        "অ্যালার্ম বন্ধ করুন"
+                                    } else {
+                                        "Dismiss"
+                                    },
                                     fontWeight = FontWeight.Bold
                                 )
                             }
@@ -993,68 +951,6 @@ fun WakeAlarmScreen(
                 }
             }
         }
-    }
-
-    if (showEmergencyConfirmDialog) {
-        AlertDialog(
-            onDismissRequest = { showEmergencyConfirmDialog = false },
-            modifier = Modifier.testTag("emergency_override_dialog"),
-            title = {
-                Text(
-                    text = if (isBangla) "জরুরি ওভাররাইড নিশ্চিত করবেন?" else "Confirm Emergency Override?",
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            text = {
-                Text(
-                    text = if (isBangla) {
-                        "ঘরের আলোর রুটিন এখনো সম্পূর্ণ হয়নি। শুধুমাত্র বাস্তব কোনো জরুরি অবস্থায় অ্যালার্ম ও রুটিন থামাতে এটি ব্যবহার করুন।"
-                    } else {
-                        "Your continuous room-light wake protocol is still active. Only stop this alarm early for a genuine emergency."
-                    }
-                )
-            },
-            confirmButton = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = {
-                            showEmergencyConfirmDialog = false
-                            tracker.markEmergencyOverride()
-                            onEmergencyOverride(false)
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFFB71C1C),
-                            contentColor = Color.White
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("confirm_emergency_override_button")
-                    ) {
-                        Text(if (isBangla) "হ্যাঁ, এখন অ্যালার্ম থামান" else "Confirm Emergency Stop")
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            showEmergencyConfirmDialog = false
-                            tracker.markEmergencyOverride()
-                            onEmergencyOverride(true)
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("confirm_override_and_disable_button")
-                    ) {
-                        Text(if (isBangla) "থামান এবং এই অ্যালার্মটি বন্ধ করুন" else "Stop & Disable Future Repeats")
-                    }
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showEmergencyConfirmDialog = false },
-                    modifier = Modifier.testTag("cancel_emergency_override_button")
-                ) {
-                    Text(if (isBangla) "রুটিনে ফিরে যান" else "Stay in Routine")
-                }
-            }
-        )
     }
 }
 

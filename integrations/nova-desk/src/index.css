@@ -5,31 +5,35 @@
 @layer base {
   html,
   body {
-    background-color: #0E1722;
-    color: #F1F5F9;
+    background-color: #0B0D10;
+    color: #F8FAFC;
     font-family: Inter, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
   }
 
   :focus-visible {
-    outline: 2px solid #818CF8;
+    outline: 2px solid #FF8F3D;
     outline-offset: 2px;
   }
 }
 
+.nova-tnum {
+  font-variant-numeric: tabular-nums;
+}
+
 .nova-card {
-  @apply rounded-2xl border border-nova-border/90 bg-nova-surface shadow-lg shadow-black/20;
+  @apply rounded-2xl border border-nova-border/90 bg-nova-surface shadow-lg shadow-black/40;
 }
 
 .nova-card-subtle {
-  @apply rounded-xl border border-nova-border/70 bg-nova-surfaceAlt/70;
+  @apply rounded-xl border border-nova-border/80 bg-nova-surfaceAlt/85;
 }
 
 .nova-btn-primary {
-  @apply inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-500 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-400 active:translate-y-[1px] disabled:cursor-not-allowed disabled:opacity-50;
+  @apply inline-flex items-center justify-center gap-2 rounded-xl bg-nova-amber px-4 py-2.5 text-sm font-bold text-[#140B03] transition hover:bg-[#FFA45C] active:translate-y-[1px] disabled:cursor-not-allowed disabled:opacity-50;
 }
 
 .nova-btn-secondary {
-  @apply inline-flex items-center justify-center gap-2 rounded-xl border border-nova-border bg-nova-surfaceAlt px-4 py-2.5 text-sm font-semibold text-nova-ink transition hover:border-indigo-400/70 hover:bg-nova-surfaceAlt/90 disabled:cursor-not-allowed disabled:opacity-50;
+  @apply inline-flex items-center justify-center gap-2 rounded-xl border border-nova-border bg-nova-surfaceAlt px-4 py-2.5 text-sm font-semibold text-nova-ink transition hover:border-nova-amber/70 hover:bg-nova-surfaceAlt/90 disabled:cursor-not-allowed disabled:opacity-50;
 }
 
 .nova-btn-danger {
@@ -37,5 +41,5 @@
 }
 
 .nova-input {
-  @apply w-full rounded-xl border border-nova-border bg-nova-bg/80 px-3.5 py-2.5 text-sm text-nova-ink placeholder:text-slate-400 focus:border-indigo-400 focus:outline-none;
+  @apply w-full rounded-xl border border-nova-border bg-nova-bg px-3.5 py-2.5 text-sm text-nova-ink placeholder:text-slate-500 focus:border-nova-amber focus:outline-none;
 }

@@ -56,9 +56,13 @@ import androidx.compose.ui.unit.dp
 import com.example.ai.AiGuardSnapshot
 import com.example.alarm.WakeAlarmConfig
 import com.example.core.OfflinePendingFocusRecord
+import com.example.data.QrPairingPayload
 import com.example.model.AcademicRecord
 import com.example.model.AccountabilityMode
 import com.example.model.ActivityCategory
+import com.example.model.AiProviderKind
+import com.example.model.AiProviderSlotMeta
+import com.example.model.AiTaskType
 import com.example.model.AppLanguage
 import com.example.model.CompanionMessage
 import com.example.model.CompanionMood
@@ -69,9 +73,13 @@ import com.example.model.MemoryCategory
 import com.example.model.MemorySource
 import com.example.model.MessageType
 import com.example.model.NotificationIntensity
+import com.example.model.PairingInvite
 import com.example.model.PersonalMemory
 import com.example.model.PersonalityIntensity
+import com.example.model.SecurityAuditEvent
 import com.example.model.SyncStatus
+import com.example.model.TrustedDevice
+import com.example.sync.TransportStatusSnapshot
 import com.example.ui.components.DuoCard
 import com.example.ui.components.DuoProgressBar
 import com.example.ui.components.DuoStatPill
@@ -135,7 +143,25 @@ fun ProfileHubScreen(
     onReconcileOfflineNow: () -> Unit = {},
     onRenameDevice: (String, String) -> Unit = { _, _ -> },
     onRevokeDevice: (String) -> Unit = {},
-    onRemoveDevice: (String) -> Unit = {}
+    onRemoveDevice: (String) -> Unit = {},
+    vaultId: String = "",
+    localKeyFingerprint: String = "",
+    transportStatus: TransportStatusSnapshot = TransportStatusSnapshot(),
+    trustedDevices: List<TrustedDevice> = emptyList(),
+    pairingInvites: List<PairingInvite> = emptyList(),
+    securityAuditLogs: List<SecurityAuditEvent> = emptyList(),
+    activeQrPayload: QrPairingPayload? = null,
+    onCreatePairingInvite: () -> Unit = {},
+    onJoinWithPairingCode: (codeOrQr: String, deviceName: String) -> Unit = { _, _ -> },
+    onApprovePairingClaim: (PairingInvite) -> Unit = {},
+    onConnectLanManual: (host: String, port: Int) -> Unit = { _, _ -> },
+    aiSlots: List<AiProviderSlotMeta> = emptyList(),
+    aiManualOverrideSlotId: String = "",
+    onUpsertAiSlot: (slotId: String, label: String, providerKind: AiProviderKind, modelName: String, baseUrl: String, apiKeyPlaintext: String?, enabled: Boolean, priorityOrder: Int, assignedTasks: Set<AiTaskType>, projectGroupTag: String) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
+    onDeleteAiSlot: (String) -> Unit = {},
+    onClearAiCooldown: (String) -> Unit = {},
+    onSetAiManualOverride: (String) -> Unit = {},
+    onOpenAllowedApps: () -> Unit = {}
 ) {
     var selectedSubTab by rememberSaveable { mutableIntStateOf(initialSubTab) }
     var showAiChatOverlay by rememberSaveable { mutableStateOf(false) }
@@ -319,6 +345,13 @@ fun ProfileHubScreen(
                     onToggleFavoriteWakeMessage = onToggleFavoriteWakeMessage,
                     onGenerateAiWakeMessage = onGenerateAiWakeMessage,
                     onRemoveCachedAiWakeMessage = onRemoveCachedAiWakeMessage,
+                    aiSlots = aiSlots,
+                    aiManualOverrideSlotId = aiManualOverrideSlotId,
+                    onUpsertAiSlot = onUpsertAiSlot,
+                    onDeleteAiSlot = onDeleteAiSlot,
+                    onClearAiCooldown = onClearAiCooldown,
+                    onSetAiManualOverride = onSetAiManualOverride,
+                    onOpenAllowedApps = onOpenAllowedApps,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -335,6 +368,17 @@ fun ProfileHubScreen(
                 onRenameDevice = onRenameDevice,
                 onRevokeDevice = onRevokeDevice,
                 onRemoveDevice = onRemoveDevice,
+                vaultId = vaultId,
+                localKeyFingerprint = localKeyFingerprint,
+                transportStatus = transportStatus,
+                trustedDevices = trustedDevices,
+                pairingInvites = pairingInvites,
+                securityAuditLogs = securityAuditLogs,
+                activeQrPayload = activeQrPayload,
+                onCreatePairingInvite = onCreatePairingInvite,
+                onJoinWithPairingCode = onJoinWithPairingCode,
+                onApprovePairingClaim = onApprovePairingClaim,
+                onConnectLanManual = onConnectLanManual,
                 modifier = Modifier.weight(1f)
             )
         }

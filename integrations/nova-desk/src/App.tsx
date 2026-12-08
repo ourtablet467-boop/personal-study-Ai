@@ -1,8 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { AuthGateScreen } from './components/AuthGateScreen';
 import { LayoutShell, type DeskTab } from './components/LayoutShell';
 import { buildProgressAnalytics } from './lib/analytics';
+import {
+  getBridgeToken,
+  probeCompanionHealth,
+  setBridgeToken as persistBridgeTokenSession,
+  type CompanionHealthInfo
+} from './lib/companionBridge';
 import { todayDateKey } from './lib/dateUtils';
 import {
   getFirebaseClients,
@@ -27,15 +33,23 @@ import type {
   AcademicRecord,
   ActivityEvent,
   AppClassificationRule,
+  CalendarStudyEvent,
   CompanionMood,
+  DDayCountdown,
   DeviceRegistration,
   FocusSessionLease,
   OfflinePendingFocusRecord,
+  PairingInvite,
   PersonalMemory,
   PseudoRivalProfile,
+  SecurityAuditEvent,
+  StudyBookRecord,
+  StudyChallengeItem,
   StudyLog,
   StudySubject,
   StudyTopic,
+  TodoItem,
+  TrustedDevice,
   UserProfile,
   WakeAlarmSummary
 } from './lib/models';
@@ -44,13 +58,20 @@ import {
   addAcademicRecord,
   addStudySubject,
   addStudyTopic,
+  approvePairingInviteFromDesk,
+  claimPairingInviteFromDesk,
   completeOrReleaseDeskFocusSession,
   deleteAcademicRecord,
   deleteAppRuleDoc,
+  deleteBookDesk,
+  deleteCalendarEventDesk,
+  deleteDDayDesk,
   deletePersonalMemory,
   deletePseudoRival,
   deleteStudySubjectAndTopics,
   deleteStudyTopic,
+  deleteTodoDesk,
+  ensureDeskOwnerVaultRegistered,
   ensureDeskUserAndDevice,
   heartbeatDeskFocusLease,
   isNetworkOfflineError,
@@ -58,6 +79,7 @@ import {
   removeDeviceDoc,
   renameDeviceDoc,
   revokeDeviceDoc,
+  revokeVaultTrustedDevice,
   savePersonalMemory,
   savePseudoRival,
   seedStarterPseudoRivals,
@@ -65,16 +87,23 @@ import {
   toggleTopicCompleted,
   transferFocusLeaseToDesk,
   updateUserProfileFields,
-  upsertAppRuleDoc
+  upsertAppRuleDoc,
+  upsertBookDesk,
+  upsertCalendarEventDesk,
+  upsertChallengeDesk,
+  upsertDDayDesk,
+  upsertTodoDesk
 } from './lib/repository';
 import { BattlePage } from './pages/BattlePage';
+import { CalendarPage } from './pages/CalendarPage';
 import { DevicesPage } from './pages/DevicesPage';
 import { FocusPage, type ActiveLocalFocusState } from './pages/FocusPage';
 import { HomePage } from './pages/HomePage';
 import { PlannerPage } from './pages/PlannerPage';
 import { ProfilePage } from './pages/ProfilePage';
-import { RanksPage } from './pages/RanksPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { StatisticsPage } from './pages/StatisticsPage';
+import { TodoPage } from './pages/TodoPage';
 
 function playCompletionChime() {
   try {
@@ -101,7 +130,7 @@ function playCompletionChime() {
 
 export function App() {
   const configured = isFirebaseConfigured();
-  const localDeviceId = useMemo(() => getLocalDeviceId(), []);
+  const [localDeviceId, setLocalDeviceId] = useState<string>(() => getLocalDeviceId());
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(!configured);
   const [signingIn, setSigningIn] = useState(false);
@@ -110,6 +139,14 @@ export function App() {
   const [isOnline, setIsOnline] = useState(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
+
+  // Companion Bridge & Owner Vault state
+  const [companionHealth, setCompanionHealth] = useState<CompanionHealthInfo | null>(null);
+  const [bridgeToken, setBridgeTokenState] = useState<string>(() => getBridgeToken());
+  const [vaultId, setVaultId] = useState<string>('');
+  const [trustedDevices, setTrustedDevices] = useState<TrustedDevice[]>([]);
+  const [pairingInvites, setPairingInvites] = useState<PairingInvite[]>([]);
+  const [auditLogs, setAuditLogs] = useState<SecurityAuditEvent[]>([]);
 
   // Cloud state
   const [profile, setProfile] = useState<UserProfile>({
@@ -158,6 +195,11 @@ export function App() {
   const [academicRecords, setAcademicRecords] = useState<AcademicRecord[]>([]);
   const [pseudoRivals, setPseudoRivals] = useState<PseudoRivalProfile[]>([]);
   const [wakeAlarms, setWakeAlarms] = useState<WakeAlarmSummary[]>([]);
+  const [todos, setTodos] = useState<TodoItem[]>([]);
+  const [calendarEvents, setCalendarEvents] = useState<CalendarStudyEvent[]>([]);
+  const [ddays, setDDays] = useState<DDayCountdown[]>([]);
+  const [books, setBooks] = useState<StudyBookRecord[]>([]);
+  const [challenges, setChallenges] = useState<StudyChallengeItem[]>([]);
 
   // Local Focus & Offline state
   const [localFocus, setLocalFocus] = useState<ActiveLocalFocusState | null>(null);
@@ -171,6 +213,30 @@ export function App() {
   } | null>(null);
 
   const chimePlayedRef = useRef<string | null>(null);
+
+  const handleSaveBridgeToken = useCallback((token: string) => {
+    persistBridgeTokenSession(token);
+    setBridgeTokenState(token.trim());
+  }, []);
+
+  // Probe local HP EliteBook G6 Windows Companion HTTP bridge (127.0.0.1:47831)
+  useEffect(() => {
+    let active = true;
+    const probe = async () => {
+      const info = await probeCompanionHealth();
+      if (!active) return;
+      setCompanionHealth(info);
+      if (info?.deviceId) {
+        setLocalDeviceId(getLocalDeviceId());
+      }
+    };
+    void probe();
+    const interval = window.setInterval(() => void probe(), 60_000);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
+  }, []);
 
   useEffect(() => {
     const onOnline = () => setIsOnline(true);
@@ -209,6 +275,15 @@ export function App() {
       setDevices([]);
       setActiveLease(null);
       setWakeAlarms([]);
+      setTodos([]);
+      setCalendarEvents([]);
+      setDDays([]);
+      setBooks([]);
+      setChallenges([]);
+      setTrustedDevices([]);
+      setPairingInvites([]);
+      setAuditLogs([]);
+      setVaultId('');
       return;
     }
     setOfflineQueue(loadOfflineQueue(user.uid));
@@ -236,6 +311,14 @@ export function App() {
     ensureDeskUserAndDevice(user.uid, user.displayName || 'Learner').catch((e) =>
       setAuthError((e as Error).message)
     );
+    ensureDeskOwnerVaultRegistered(
+      user.uid,
+      user.displayName || 'Learner',
+      companionHealth?.lanHost ?? '',
+      companionHealth?.lanPort ?? 0
+    )
+      .then((vid) => setVaultId(vid))
+      .catch(() => undefined);
 
     const unsub = subscribeUserEcosystem(user.uid, {
       onProfile: setProfile,
@@ -250,11 +333,19 @@ export function App() {
       onAcademicRecords: setAcademicRecords,
       onPseudoRivals: setPseudoRivals,
       onWakeAlarms: setWakeAlarms,
+      onTodos: setTodos,
+      onCalendarEvents: setCalendarEvents,
+      onDDays: setDDays,
+      onBooks: setBooks,
+      onChallenges: setChallenges,
+      onTrustedDevices: setTrustedDevices,
+      onPairingInvites: setPairingInvites,
+      onAuditLogs: setAuditLogs,
       onError: (msg) => setFocusBanner(msg)
     });
 
     return () => unsub();
-  }, [user]);
+  }, [user, companionHealth?.lanHost, companionHealth?.lanPort]);
 
   // Step down cleanly if another device takes over our Focus Lease
   useEffect(() => {
@@ -365,23 +456,19 @@ export function App() {
   useEffect(() => {
     if (isOnline && offlineQueue.length > 0 && !pendingOverlap) {
       const t = window.setTimeout(() => {
-        reconcileOfflineQueue();
+        void reconcileOfflineQueue();
       }, 1500);
       return () => window.clearTimeout(t);
     }
   }, [isOnline, offlineQueue.length, pendingOverlap, reconcileOfflineQueue]);
 
-  const analytics = useMemo(
-    () =>
-      buildProgressAnalytics({
-        subjects,
-        topics,
-        logs,
-        activityEvents,
-        dailyTargetMinutes: profile.dailyTargetMinutes
-      }),
-    [subjects, topics, logs, activityEvents, profile.dailyTargetMinutes]
-  );
+  const analytics = buildProgressAnalytics({
+    subjects,
+    topics,
+    logs,
+    activityEvents,
+    dailyTargetMinutes: profile.dailyTargetMinutes
+  });
 
   async function handleSignIn() {
     setSigningIn(true);
@@ -448,6 +535,17 @@ export function App() {
     if (isOffline) {
       setFocusBanner('Offline mode: recording locally. Will reconcile safely upon reconnect.');
     }
+  }
+
+  async function handleStartFocusForSubject(subjectId: string, subjectName: string) {
+    setActiveTab('focus');
+    if (localFocus) return;
+    await handleStartFocus({
+      subjectId,
+      subjectName,
+      topicTitle: '',
+      targetMinutes: 45
+    });
   }
 
   async function handleTransferHere(lease: FocusSessionLease) {
@@ -687,6 +785,8 @@ export function App() {
       todayVerifiedMin={analytics.todayVerifiedMinutes}
       streakDays={analytics.currentStreakDays}
       isOnline={isOnline}
+      transportMode={isOnline ? 'SECURE_RELAY' : 'OFFLINE'}
+      companionConnected={Boolean(companionHealth)}
       localFocusSeconds={localFocus?.elapsedSeconds ?? 0}
       isLocalFocusing={Boolean(localFocus)}
       mood={mascotMood}
@@ -698,13 +798,78 @@ export function App() {
           analytics={analytics}
           subjects={subjects}
           topics={topics}
+          logs={logs}
+          ddays={ddays}
+          books={books}
           activeLease={activeLease}
           localDeviceId={localDeviceId}
-          onStartFocus={() => setActiveTab('focus')}
+          localFocusSeconds={localFocus?.elapsedSeconds ?? 0}
+          isLocalFocusing={Boolean(localFocus)}
+          onStartFocusForSubject={(sid, sname) => {
+            void handleStartFocusForSubject(sid, sname);
+          }}
+          onOpenFocus={() => setActiveTab('focus')}
+          onOpenPlanner={() => setActiveTab('planner')}
+          onOpenStatistics={() => setActiveTab('statistics')}
           onToggleTopic={(tid, comp) => toggleTopicCompleted(user.uid, tid, comp)}
           onSaveManualLog={(p) =>
             recordManualStudyLog({ userId: user.uid, dateKey: todayDateKey(), ...p })
           }
+          onUpsertBook={(b) => upsertBookDesk(user.uid, b)}
+          onDeleteBook={(bid) => deleteBookDesk(user.uid, bid)}
+        />
+      )}
+
+      {activeTab === 'todo' && (
+        <TodoPage
+          todos={todos}
+          subjects={subjects}
+          onUpsertTodo={(item) => upsertTodoDesk(user.uid, item)}
+          onDeleteTodo={(id) => deleteTodoDesk(user.uid, id)}
+        />
+      )}
+
+      {activeTab === 'calendar' && (
+        <CalendarPage
+          events={calendarEvents}
+          ddays={ddays}
+          logs={logs}
+          subjects={subjects}
+          onUpsertEvent={(ev) => upsertCalendarEventDesk(user.uid, ev)}
+          onDeleteEvent={(id) => deleteCalendarEventDesk(user.uid, id)}
+          onUpsertDDay={(d) => upsertDDayDesk(user.uid, d)}
+          onDeleteDDay={(id) => deleteDDayDesk(user.uid, id)}
+        />
+      )}
+
+      {activeTab === 'statistics' && (
+        <StatisticsPage
+          profile={profile}
+          analytics={analytics}
+          subjects={subjects}
+          logs={logs}
+          books={books}
+        />
+      )}
+
+      {activeTab === 'battle' && (
+        <BattlePage
+          profile={profile}
+          analytics={analytics}
+          subjects={subjects}
+          topics={topics}
+          logs={logs}
+          rivals={pseudoRivals}
+          challenges={challenges}
+          isFocusing={Boolean(localFocus && localFocus.status === 'ACTIVE')}
+          activeFocusSubject={localFocus?.subjectName ?? ''}
+          activeFocusElapsedMin={Math.floor((localFocus?.elapsedSeconds ?? 0) / 60)}
+          activeFocusElapsedSec={localFocus?.elapsedSeconds ?? 0}
+          activeFocusTargetMin={localFocus?.targetMinutes ?? 25}
+          onSaveRival={(r) => savePseudoRival(user.uid, r)}
+          onSeedStarters={() => seedStarterPseudoRivals(user.uid)}
+          onDeleteRival={(rid) => deletePseudoRival(user.uid, rid)}
+          onUpsertChallenge={(c) => upsertChallengeDesk(user.uid, c)}
         />
       )}
 
@@ -741,32 +906,6 @@ export function App() {
         />
       )}
 
-      {activeTab === 'battle' && (
-        <BattlePage
-          profile={profile}
-          analytics={analytics}
-          subjects={subjects}
-          topics={topics}
-          logs={logs}
-          rivals={pseudoRivals}
-          isFocusing={Boolean(localFocus && localFocus.status === 'ACTIVE')}
-          activeFocusSubject={localFocus?.subjectName ?? ''}
-          activeFocusElapsedMin={Math.floor((localFocus?.elapsedSeconds ?? 0) / 60)}
-          activeFocusTargetMin={localFocus?.targetMinutes ?? 25}
-          onSaveRival={(r) => savePseudoRival(user.uid, r)}
-          onSeedStarters={() => seedStarterPseudoRivals(user.uid)}
-          onDeleteRival={(rid) => deletePseudoRival(user.uid, rid)}
-        />
-      )}
-
-      {activeTab === 'ranks' && (
-        <RanksPage
-          profile={profile}
-          analytics={analytics}
-          onOpenBattleArena={() => setActiveTab('battle')}
-        />
-      )}
-
       {activeTab === 'profile' && (
         <ProfilePage
           profile={profile}
@@ -788,6 +927,20 @@ export function App() {
           activeLease={activeLease}
           appRules={appRules}
           wakeAlarms={wakeAlarms}
+          vaultId={vaultId || `vault_${user.uid}`}
+          trustedDevices={trustedDevices}
+          pairingInvites={pairingInvites}
+          auditLogs={auditLogs}
+          companionHealth={companionHealth}
+          bridgeToken={bridgeToken}
+          onSaveBridgeToken={handleSaveBridgeToken}
+          onClaimPairingCode={(codeOrQr) => claimPairingInviteFromDesk(codeOrQr)}
+          onApproveInvite={(inv) =>
+            approvePairingInviteFromDesk(vaultId || `vault_${user.uid}`, inv)
+          }
+          onRevokeTrustedDevice={(did) =>
+            revokeVaultTrustedDevice(vaultId || `vault_${user.uid}`, did)
+          }
           onRenameDevice={(did, name) => renameDeviceDoc(user.uid, did, name)}
           onRevokeDevice={(did) => revokeDeviceDoc(user.uid, did)}
           onRemoveDevice={(did) => removeDeviceDoc(user.uid, did)}
@@ -804,6 +957,9 @@ export function App() {
         <SettingsPage
           profile={profile}
           offlineQueueCount={offlineQueue.length}
+          companionHealth={companionHealth}
+          bridgeToken={bridgeToken}
+          onSaveBridgeToken={handleSaveBridgeToken}
           onSaveSettings={(patch) => updateUserProfileFields(user.uid, patch)}
           onSignOut={async (preserveOfflineQueue) => {
             saveActiveFocusBackup(user.uid, null);
@@ -821,3 +977,4 @@ export function App() {
     </LayoutShell>
   );
 }
+

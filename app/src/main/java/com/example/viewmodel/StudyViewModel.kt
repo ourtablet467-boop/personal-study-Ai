@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AiGuardPolicy
 import com.example.ai.AiGuardSnapshot
+import com.example.ai.AiProviderManager
 import com.example.ai.AiUsageGuard
 import com.example.ai.SproutAiService
 import com.example.alarm.WakeAlarmConfig
@@ -22,7 +23,9 @@ import com.example.data.AcademicMemoryRepository
 import com.example.data.CachedAcademicSnapshot
 import com.example.data.LocalAcademicCache
 import com.example.data.LocalPseudoRivalCache
+import com.example.data.OwnerVaultRepository
 import com.example.data.PseudoRivalRepository
+import com.example.data.QrPairingPayload
 import com.example.data.StudyRepository
 import com.example.integrations.AndroidPlatformIntegrationManager
 import com.example.integrations.NoOpPlatformIntegrationBridge
@@ -34,11 +37,16 @@ import com.example.model.ActiveFocusSessionRecord
 import com.example.model.ActivityCategory
 import com.example.model.ActivityEvent
 import com.example.model.ActivityEventSource
+import com.example.model.AiProviderKind
+import com.example.model.AiProviderSlotMeta
 import com.example.model.AiStreamState
+import com.example.model.AiTaskType
 import com.example.model.AppClassificationRule
 import com.example.model.AppLanguage
+import com.example.model.CalendarStudyEvent
 import com.example.model.CompanionMessage
 import com.example.model.CompanionMood
+import com.example.model.DDayCountdown
 import com.example.model.DailySummaryRecord
 import com.example.model.DayOfWeekKey
 import com.example.model.DevicePermissionStatus
@@ -48,19 +56,26 @@ import com.example.model.FocusLeaseOutcome
 import com.example.model.FocusOutcome
 import com.example.model.FocusSessionLease
 import com.example.model.FocusSessionStatus
+import com.example.model.FocusWhitelistSettings
 import com.example.model.MemoryCategory
 import com.example.model.MemorySource
 import com.example.model.MessageSender
 import com.example.model.MessageType
 import com.example.model.NotificationIntensity
 import com.example.model.OnboardingSubmission
+import com.example.model.PairingInvite
 import com.example.model.PersonalMemory
 import com.example.model.PersonalityIntensity
 import com.example.model.PseudoRivalProfile
+import com.example.model.SecurityAuditEvent
+import com.example.model.StudyBookRecord
+import com.example.model.StudyChallengeItem
 import com.example.model.StudyLog
 import com.example.model.StudySubject
 import com.example.model.StudyTopic
 import com.example.model.SyncStatus
+import com.example.model.TodoItem
+import com.example.model.TrustedDevice
 import com.example.model.UiState
 import com.example.model.UserProfile
 import com.example.monitoring.LocalAppUsageSummary
@@ -69,7 +84,13 @@ import com.example.notifications.NotificationPreferencesCache
 import com.example.notifications.NovaNotificationType
 import com.example.planner.ParsedSubjectSpec
 import com.example.planner.ParsedTopicSpec
+import com.example.security.DeviceCryptoManager
+import com.example.shield.AllowedAppsManager
 import com.example.shield.FocusShieldStatusMode
+import com.example.sync.LanSyncTransport
+import com.example.sync.OutboxSyncEvent
+import com.example.sync.SyncOutboxStore
+import com.example.sync.TransportStatusSnapshot
 import com.example.ui.components.NovaAnimState
 import com.example.ui.components.NovaAppEvent
 import com.example.ui.components.NovaFullScreenScene
@@ -82,6 +103,7 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
@@ -92,12 +114,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.util.UUID
 
 data class SubjectProgressSummary(
@@ -198,6 +222,7 @@ data class StudyDashboardData(
     val profileCompletenessPercent: Int = 0
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class StudyViewModel(
     private val repository: StudyRepository,
     private val aiService: SproutAiService,
@@ -211,7 +236,13 @@ class StudyViewModel(
     private val pseudoRivalRepo: PseudoRivalRepository? = null,
     private val pseudoRivalCache: LocalPseudoRivalCache? = null,
     private val wakeAlarmStore: WakeAlarmConfigStore? = null,
-    private val wakeAlarmDb: FirebaseFirestore? = null
+    private val wakeAlarmDb: FirebaseFirestore? = null,
+    private val ownerVaultRepo: OwnerVaultRepository? = null,
+    private val lanSyncTransport: LanSyncTransport? = null,
+    private val syncOutboxStore: SyncOutboxStore? = null,
+    private val aiProviderManager: AiProviderManager? = null,
+    private val allowedAppsManager: AllowedAppsManager? = null,
+    private val cryptoManager: DeviceCryptoManager? = null
 ) : ViewModel() {
 
     companion object {
@@ -478,6 +509,80 @@ class StudyViewModel(
     private val _localDeviceId = MutableStateFlow("android_device")
     val localDeviceId: StateFlow<String> = _localDeviceId.asStateFlow()
 
+    private val _vaultIdState = MutableStateFlow(ownerVaultRepo?.getLocalVaultIdOrNull().orEmpty())
+    val vaultIdState: StateFlow<String> = _vaultIdState.asStateFlow()
+
+    private val _localKeyFingerprintState = MutableStateFlow("")
+    val localKeyFingerprintState: StateFlow<String> = _localKeyFingerprintState.asStateFlow()
+
+    private val _fallbackTransportStatus = MutableStateFlow(TransportStatusSnapshot())
+    val transportStatusState: StateFlow<TransportStatusSnapshot> =
+        lanSyncTransport?.transportStatus ?: _fallbackTransportStatus.asStateFlow()
+
+    private val _activeQrPayloadState = MutableStateFlow<QrPairingPayload?>(null)
+    val activeQrPayloadState: StateFlow<QrPairingPayload?> = _activeQrPayloadState.asStateFlow()
+
+    val trustedDevicesState: StateFlow<List<TrustedDevice>> = _vaultIdState
+        .flatMapLatest { vid ->
+            if (vid.isBlank()) flowOf(emptyList())
+            else ownerVaultRepo?.observeTrustedDevices(vid) ?: flowOf(emptyList())
+        }
+        .catch { emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    val pairingInvitesState: StateFlow<List<PairingInvite>> = _vaultIdState
+        .flatMapLatest { vid ->
+            if (vid.isBlank()) flowOf(emptyList())
+            else ownerVaultRepo?.observePendingInvites(vid) ?: flowOf(emptyList())
+        }
+        .catch { emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    val securityAuditLogsState: StateFlow<List<SecurityAuditEvent>> = _vaultIdState
+        .flatMapLatest { vid ->
+            if (vid.isBlank()) flowOf(emptyList())
+            else ownerVaultRepo?.observeSecurityAudit(vid) ?: flowOf(emptyList())
+        }
+        .catch { emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    val todosState: StateFlow<List<TodoItem>> =
+        (ownerVaultRepo?.observeTodos(currentUserId) ?: flowOf(emptyList()))
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    val calendarEventsState: StateFlow<List<CalendarStudyEvent>> =
+        (ownerVaultRepo?.observeCalendarEvents(currentUserId) ?: flowOf(emptyList()))
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    val ddaysState: StateFlow<List<DDayCountdown>> =
+        (ownerVaultRepo?.observeDDays(currentUserId) ?: flowOf(emptyList()))
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    val booksState: StateFlow<List<StudyBookRecord>> =
+        (ownerVaultRepo?.observeBooks(currentUserId) ?: flowOf(emptyList()))
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    val challengesState: StateFlow<List<StudyChallengeItem>> =
+        (ownerVaultRepo?.observeChallenges(currentUserId) ?: flowOf(emptyList()))
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    private val _fallbackAiSlots = MutableStateFlow<List<AiProviderSlotMeta>>(emptyList())
+    val aiSlotsState: StateFlow<List<AiProviderSlotMeta>> =
+        aiProviderManager?.slots ?: _fallbackAiSlots.asStateFlow()
+
+    private val _fallbackAiOverride = MutableStateFlow("")
+    val aiManualOverrideSlotIdState: StateFlow<String> =
+        aiProviderManager?.manualOverrideSlotId ?: _fallbackAiOverride.asStateFlow()
+
+    private val _fallbackWhitelistSettings = MutableStateFlow(FocusWhitelistSettings())
+    val whitelistSettingsState: StateFlow<FocusWhitelistSettings> =
+        allowedAppsManager?.settings ?: _fallbackWhitelistSettings.asStateFlow()
+
     private var timerJob: Job? = null
     private var leaseAcquireJob: Job? = null
     private var transientReactionJob: Job? = null
@@ -499,8 +604,20 @@ class StudyViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             deviceId = timerPersistence?.getOrCreateDeviceId() ?: "android_device"
             _localDeviceId.value = deviceId
+            val cryptoId = runCatching { cryptoManager?.getOrCreateDeviceIdentity() }.getOrNull()
+            if (cryptoId != null) {
+                _localKeyFingerprintState.value = cryptoId.fingerprint
+            }
             _offlinePendingSessions.value = timerPersistence?.loadOfflinePendingQueue().orEmpty()
             repository.ensureUserProfile(defaultDisplayName)
+            ownerVaultRepo?.ensureOwnerVaultBootstrapped(defaultDisplayName)
+                ?.onSuccess { vault ->
+                    _vaultIdState.value = vault.vaultId.ifBlank { vault.id }
+                }
+            val trustedMap = trustedDevicesState.value
+                .filter { !it.isRevoked() && it.publicKeyBase64.isNotBlank() }
+                .associate { it.deviceId to it.publicKeyBase64 }
+            lanSyncTransport?.startDiscovery(trustedMap)
             restorePersistedFocusSessionIfAny()
             refreshPlatformStatusInternal(latestProfile, latestRules)
             syncCurrentDeviceRegistration()
@@ -511,8 +628,19 @@ class StudyViewModel(
             }
         }
         viewModelScope.launch {
+            lanSyncTransport?.incomingSyncMessages?.collect { msg ->
+                val msgType = msg.optString("type")
+                if (msgType == "SYNC_EVENT") {
+                    _actionBanner.value = "Direct LAN sync received update from HP EliteBook."
+                }
+            }
+        }
+        viewModelScope.launch {
             dashboardState.collect { state ->
                 val now = System.currentTimeMillis()
+                if (state is UiState.Success) {
+                    lanSyncTransport?.notifyRelayFallback(true)
+                }
                 if (state is UiState.Success &&
                     _offlinePendingSessions.value.isNotEmpty() &&
                     _offlineConflictPrompt.value == null &&
@@ -807,6 +935,10 @@ class StudyViewModel(
 
     fun revokeDevice(targetDeviceId: String) {
         viewModelScope.launch {
+            val vid = _vaultIdState.value
+            if (vid.isNotBlank()) {
+                ownerVaultRepo?.revokeTrustedDevice(vid, targetDeviceId)
+            }
             val res = repository.revokeDevice(targetDeviceId)
             _actionBanner.value = if (res.isSuccess) {
                 if (targetDeviceId == deviceId) {
@@ -1534,6 +1666,46 @@ class StudyViewModel(
         if (next.status == FocusSessionStatus.ACTIVE) startTimerLoop()
     }
 
+    fun switchActiveFocusSubject(newSubjectId: String, newSubjectName: String) {
+        val active = persistedSession ?: return
+        val cleanId = newSubjectId.ifBlank { "general_focus" }
+        val cleanName = newSubjectName.ifBlank { "Focused Study" }
+        val next = active.copy(subjectId = cleanId, subjectName = cleanName)
+        persistedSession = next
+        _focusState.update { it.copy(subjectId = cleanId, subjectName = cleanName) }
+        if (next.status == FocusSessionStatus.ACTIVE) {
+            platformBridge.armFocusShield(cleanName, next.targetMinutes, latestRules)
+        }
+        viewModelScope.launch {
+            timerPersistence?.save(next)
+            if (!next.offlinePendingSync) {
+                repository.upsertActiveFocusSession(
+                    ActiveFocusSessionRecord(
+                        sessionId = next.sessionId,
+                        subjectId = cleanId,
+                        subjectName = cleanName,
+                        topicTitle = next.topicTitle,
+                        targetMinutes = next.targetMinutes.toLong(),
+                        status = next.status.name,
+                        source = ActivityEventSource.FOCUS_TIMER.name,
+                        accumulatedSeconds = next.computeElapsedSeconds(),
+                        distractionMinutes = next.distractionMinutes.toLong(),
+                        startedEpochMs = next.startedEpochMs,
+                        deviceId = deviceId
+                    )
+                )
+            }
+            lanSyncTransport?.sendAuthenticatedEvent(
+                "SYNC_EVENT",
+                JSONObject()
+                    .put("entityType", "FOCUS_SUBJECT_SWITCH")
+                    .put("sessionId", next.sessionId)
+                    .put("subjectId", cleanId)
+                    .put("subjectName", cleanName)
+            )
+        }
+    }
+
     fun addFocusDistractionMinute(minutes: Int = 1) {
         val active = persistedSession ?: return
         val updatedDistraction = (active.distractionMinutes + minutes).coerceIn(0, 360)
@@ -1620,6 +1792,31 @@ class StudyViewModel(
                 _actionBanner.value = "Session ended under 1 second; nothing logged."
                 return@launch
             }
+            val outboxEventId = "wal_focus_${sessionId.ifBlank { System.currentTimeMillis().toString() }}"
+            val outboxPayload = JSONObject()
+                .put("subjectId", subjectId)
+                .put("subjectName", subjectName)
+                .put("durationSeconds", exactSeconds)
+                .put("dateKey", todayKey)
+                .put("outcome", outcome.name)
+                .toString()
+            syncOutboxStore?.enqueue(
+                OutboxSyncEvent(
+                    eventId = outboxEventId,
+                    entityType = "STUDY_LOG",
+                    entityId = sessionId.ifBlank { outboxEventId },
+                    payloadJson = outboxPayload,
+                    updatedAtMs = endedMs
+                )
+            )
+            lanSyncTransport?.sendAuthenticatedEvent(
+                "SYNC_EVENT",
+                JSONObject()
+                    .put("entityType", "STUDY_LOG")
+                    .put("sessionId", sessionId)
+                    .put("subjectName", subjectName)
+                    .put("durationSeconds", exactSeconds)
+            )
             val result = repository.recordStudyLog(
                 subjectId = subjectId,
                 subjectName = subjectName,
@@ -1635,6 +1832,11 @@ class StudyViewModel(
                 sessionId = sessionId,
                 deviceId = deviceId
             )
+            if (result.isSuccess) {
+                syncOutboxStore?.ackAndDelete(setOf(outboxEventId))
+            } else {
+                syncOutboxStore?.markFailed(outboxEventId)
+            }
             if (result.isFailure || wasOffline) {
                 val pending = OfflinePendingFocusRecord(
                     sessionId = sessionId.ifBlank { "offline_${UUID.randomUUID().toString().replace("-", "").take(10)}" },
@@ -2527,8 +2729,253 @@ class StudyViewModel(
         }
     }
 
+    // ---- Phase A/B/C/D Ecosystem Methods (Vault, LAN, Todo, Calendar, DDay, Books, Challenges, AllowedApps, AI Slots) ----
+
+    fun createPairingInvite() {
+        val repo = ownerVaultRepo ?: return
+        viewModelScope.launch {
+            val vid = _vaultIdState.value.ifBlank {
+                val boot = repo.ensureOwnerVaultBootstrapped(defaultDisplayName).getOrNull()
+                val resolved = boot?.vaultId?.ifBlank { boot.id }.orEmpty()
+                if (resolved.isNotBlank()) _vaultIdState.value = resolved
+                resolved
+            }
+            if (vid.isBlank()) {
+                _actionBanner.value = "Sign in first to create a device pairing code."
+                return@launch
+            }
+            repo.createPairingInvite(vaultId = vid).onSuccess { (_, qrPayload) ->
+                _activeQrPayloadState.value = qrPayload
+                _actionBanner.value = "Pairing code ${qrPayload.inviteCode} ready (valid 10 min)."
+            }.onFailure { err ->
+                _actionBanner.value = err.message ?: "Could not create pairing invite."
+            }
+        }
+    }
+
+    fun joinVaultWithPairingCode(codeOrQr: String, deviceName: String) {
+        val repo = ownerVaultRepo ?: return
+        viewModelScope.launch {
+            repo.claimPairingInvite(codeOrQr, deviceName).onSuccess { vid ->
+                _vaultIdState.value = vid
+                repo.saveLocalVaultId(vid)
+                _actionBanner.value = "Signed claim sent to vault. Approve it on your primary device."
+            }.onFailure { err ->
+                _actionBanner.value = err.message ?: "Pairing claim failed."
+            }
+        }
+    }
+
+    fun approvePairingInvite(invite: PairingInvite) {
+        val repo = ownerVaultRepo ?: return
+        val vid = _vaultIdState.value.ifBlank { invite.vaultId }
+        if (vid.isBlank()) return
+        viewModelScope.launch {
+            repo.approveClaimedPairing(vid, invite).onSuccess {
+                _actionBanner.value = "Approved ${invite.claimedByDeviceName} with ECDSA key verification."
+            }.onFailure { err ->
+                _actionBanner.value = err.message ?: "Pairing approval failed."
+            }
+        }
+    }
+
+    fun connectLanManual(host: String, port: Int) {
+        val transport = lanSyncTransport ?: return
+        transport.connectToPeer(host = host, port = port, cloudRelayHealthy = true)
+        _actionBanner.value = "Connecting Direct LAN peer $host:$port..."
+    }
+
+    fun addOrUpdateTodo(title: String, subjectId: String, subjectName: String, dueDateKey: String) {
+        val repo = ownerVaultRepo ?: return
+        if (title.isBlank()) return
+        viewModelScope.launch {
+            val item = TodoItem(
+                title = title.trim(),
+                subjectId = subjectId,
+                subjectName = subjectName,
+                dueDateKey = dueDateKey
+            )
+            repo.upsertTodo(currentUserId, item).onFailure {
+                _actionBanner.value = it.message ?: "Could not save to-do."
+            }
+        }
+    }
+
+    fun toggleTodo(item: TodoItem) {
+        val repo = ownerVaultRepo ?: return
+        viewModelScope.launch {
+            val next = item.copy(
+                completed = !item.completed,
+                completedAtMs = if (!item.completed) System.currentTimeMillis() else 0L
+            )
+            repo.upsertTodo(currentUserId, next)
+        }
+    }
+
+    fun deleteTodo(todoId: String) {
+        val repo = ownerVaultRepo ?: return
+        viewModelScope.launch { repo.deleteTodo(currentUserId, todoId) }
+    }
+
+    fun addCalendarEvent(title: String, dateKey: String, subjectId: String, durationMin: Int, eventType: String) {
+        val repo = ownerVaultRepo ?: return
+        if (title.isBlank()) return
+        viewModelScope.launch {
+            repo.upsertCalendarEvent(
+                currentUserId,
+                CalendarStudyEvent(
+                    title = title.trim(),
+                    dateKey = dateKey,
+                    subjectId = subjectId,
+                    durationMinutes = durationMin,
+                    eventType = eventType
+                )
+            ).onFailure { _actionBanner.value = it.message ?: "Could not save calendar event." }
+        }
+    }
+
+    fun toggleCalendarEvent(event: CalendarStudyEvent) {
+        val repo = ownerVaultRepo ?: return
+        viewModelScope.launch {
+            repo.upsertCalendarEvent(currentUserId, event.copy(completed = !event.completed))
+        }
+    }
+
+    fun deleteCalendarEvent(eventId: String) {
+        val repo = ownerVaultRepo ?: return
+        viewModelScope.launch { repo.deleteCalendarEvent(currentUserId, eventId) }
+    }
+
+    fun addDDay(title: String, targetDateKey: String, isPrimary: Boolean) {
+        val repo = ownerVaultRepo ?: return
+        if (title.isBlank() || targetDateKey.isBlank()) return
+        viewModelScope.launch {
+            repo.upsertDDay(
+                currentUserId,
+                DDayCountdown(title = title.trim(), targetDateKey = targetDateKey.trim(), isPrimary = isPrimary)
+            ).onFailure { _actionBanner.value = it.message ?: "Could not save D-Day." }
+        }
+    }
+
+    fun deleteDDay(id: String) {
+        val repo = ownerVaultRepo ?: return
+        viewModelScope.launch { repo.deleteDDay(currentUserId, id) }
+    }
+
+    fun addBook(title: String, subjectName: String, totalPages: Int) {
+        val repo = ownerVaultRepo ?: return
+        if (title.isBlank()) return
+        viewModelScope.launch {
+            repo.upsertBook(
+                currentUserId,
+                StudyBookRecord(title = title.trim(), subjectName = subjectName.trim(), totalPages = totalPages.coerceAtLeast(1))
+            ).onFailure { _actionBanner.value = it.message ?: "Could not add book." }
+        }
+    }
+
+    fun updateBookPage(book: StudyBookRecord, newPage: Int) {
+        val repo = ownerVaultRepo ?: return
+        viewModelScope.launch {
+            repo.upsertBook(currentUserId, book.copy(currentPage = newPage.coerceIn(0, book.totalPages.coerceAtLeast(1))))
+        }
+    }
+
+    fun deleteBook(bookId: String) {
+        val repo = ownerVaultRepo ?: return
+        viewModelScope.launch { repo.deleteBook(currentUserId, bookId) }
+    }
+
+    fun toggleJoinChallenge(challenge: StudyChallengeItem) {
+        val repo = ownerVaultRepo ?: return
+        viewModelScope.launch {
+            repo.upsertChallenge(currentUserId, challenge.copy(joined = !challenge.joined))
+        }
+    }
+
+    fun addCustomChallenge(title: String, category: String, targetValue: Int) {
+        val repo = ownerVaultRepo ?: return
+        if (title.isBlank()) return
+        viewModelScope.launch {
+            repo.upsertChallenge(
+                currentUserId,
+                StudyChallengeItem(
+                    title = title.trim(),
+                    category = category,
+                    description = "Personal habit challenge",
+                    targetValue = targetValue.coerceAtLeast(1),
+                    currentProgress = 0,
+                    unitLabel = "days",
+                    isOfficial = false,
+                    joined = true
+                )
+            )
+        }
+    }
+
+    fun toggleAllowedAppPackage(packageName: String) {
+        allowedAppsManager?.togglePackageAllowed(packageName)
+    }
+
+    fun setStrictWhitelistMode(enabled: Boolean) {
+        allowedAppsManager?.updateSettings { it.copy(strictWhitelistMode = enabled) }
+    }
+
+    fun setShowReturnButton(enabled: Boolean) {
+        allowedAppsManager?.updateSettings { it.copy(showReturnButton = enabled) }
+    }
+
+    fun setCameraStudyEnabled(enabled: Boolean) {
+        allowedAppsManager?.updateSettings { it.copy(cameraStudyEnabled = enabled) }
+    }
+
+    fun upsertAiSlot(
+        slotId: String,
+        label: String,
+        providerKind: AiProviderKind,
+        modelName: String,
+        baseUrl: String,
+        apiKeyPlaintext: String?,
+        enabled: Boolean,
+        priorityOrder: Int,
+        assignedTasks: Set<AiTaskType>,
+        projectGroupTag: String
+    ) {
+        aiProviderManager?.upsertSlot(
+            slotId = slotId,
+            label = label,
+            providerKind = providerKind,
+            modelName = modelName,
+            baseUrl = baseUrl,
+            apiKeyPlaintext = apiKeyPlaintext,
+            enabled = enabled,
+            priorityOrder = priorityOrder,
+            assignedTasks = assignedTasks,
+            projectGroupTag = projectGroupTag
+        )?.onSuccess {
+            _actionBanner.value = "Saved encrypted AI slot '${it.label}'."
+        }?.onFailure {
+            _actionBanner.value = it.message ?: "Could not save AI slot."
+        }
+    }
+
+    fun deleteAiSlot(slotId: String) {
+        aiProviderManager?.deleteSlot(slotId)
+        _actionBanner.value = "Removed AI slot."
+    }
+
+    fun clearAiCooldown(slotId: String) {
+        aiProviderManager?.clearCooldown(slotId)
+        _actionBanner.value = "Cooldown cleared."
+    }
+
+    fun setAiManualOverride(slotId: String) {
+        aiProviderManager?.setManualOverrideSlot(slotId)
+        _actionBanner.value = if (slotId.isBlank()) "Auto failover routing active." else "Pinned primary AI slot."
+    }
+
     override fun onCleared() {
         super.onCleared()
         timerJob?.cancel()
+        lanSyncTransport?.shutdown()
     }
 }

@@ -2,17 +2,23 @@ import { useState } from 'react';
 import {
   AlarmClock,
   ArrowRightLeft,
+  CheckCircle2,
   Chrome,
   Edit3,
   Globe,
+  KeyRound,
   Laptop,
+  Link2,
   Monitor,
   Plus,
   Shield,
+  ShieldAlert,
   ShieldOff,
   Smartphone,
-  Trash2
+  Trash2,
+  Wifi
 } from 'lucide-react';
+import type { CompanionHealthInfo } from '../lib/companionBridge';
 import { DAY_LABELS } from '../lib/models';
 import type {
   ActivityCategory,
@@ -20,6 +26,9 @@ import type {
   DevicePlatform,
   DeviceRegistration,
   FocusSessionLease,
+  PairingInvite,
+  SecurityAuditEvent,
+  TrustedDevice,
   WakeAlarmSummary
 } from '../lib/models';
 import { formatDurationHms, formatRelativeTime } from '../lib/dateUtils';
@@ -31,6 +40,16 @@ interface DevicesPageProps {
   activeLease: FocusSessionLease | null;
   appRules: AppClassificationRule[];
   wakeAlarms: WakeAlarmSummary[];
+  vaultId?: string;
+  trustedDevices?: TrustedDevice[];
+  pairingInvites?: PairingInvite[];
+  auditLogs?: SecurityAuditEvent[];
+  companionHealth?: CompanionHealthInfo | null;
+  bridgeToken?: string;
+  onSaveBridgeToken?: (token: string) => void;
+  onClaimPairingCode?: (codeOrQr: string) => Promise<{ vaultId: string; code: string }>;
+  onApproveInvite?: (invite: PairingInvite) => Promise<void>;
+  onRevokeTrustedDevice?: (deviceId: string) => Promise<void>;
   onRenameDevice: (deviceId: string, newName: string) => Promise<void>;
   onRevokeDevice: (deviceId: string) => Promise<void>;
   onRemoveDevice: (deviceId: string) => Promise<void>;
@@ -64,6 +83,16 @@ export function DevicesPage({
   activeLease,
   appRules,
   wakeAlarms,
+  vaultId = '',
+  trustedDevices = [],
+  pairingInvites = [],
+  auditLogs = [],
+  companionHealth = null,
+  bridgeToken = '',
+  onSaveBridgeToken,
+  onClaimPairingCode,
+  onApproveInvite,
+  onRevokeTrustedDevice,
   onRenameDevice,
   onRevokeDevice,
   onRemoveDevice,
@@ -73,6 +102,9 @@ export function DevicesPage({
 }: DevicesPageProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
+  const [pairCodeInput, setPairCodeInput] = useState('');
+  const [pairMsg, setPairMsg] = useState<string | null>(null);
+  const [tokenInput, setTokenInput] = useState(bridgeToken);
 
   // New App/Domain Rule form
   const [ruleTarget, setRuleTarget] = useState('');
@@ -101,21 +133,205 @@ export function DevicesPage({
     setRuleLabel('');
   }
 
+  async function submitClaim(e: React.FormEvent) {
+    e.preventDefault();
+    if (!onClaimPairingCode || !pairCodeInput.trim()) return;
+    setPairMsg(null);
+    try {
+      const res = await onClaimPairingCode(pairCodeInput.trim());
+      setPairMsg(
+        `Claim submitted for code ${res.code}! Tap Approve on your Android tablet (or below) to trust this laptop.`
+      );
+      setPairCodeInput('');
+    } catch (err) {
+      setPairMsg((err as Error).message || 'Pairing claim failed.');
+    }
+  }
+
   return (
     <div className="space-y-6">
       <div>
-        <h2 className="text-2xl font-extrabold text-white">Devices, Focus Shield &amp; Sync</h2>
+        <h2 className="text-2xl font-extrabold text-white">Devices, Owner Vault &amp; Focus Shield</h2>
         <p className="text-sm text-nova-muted">
-          Manage all 4 NOVA clients, revoke lost browsers/PCs, and configure distraction blocking
-          rules.
+          Pair your Walpad 8G &amp; HP EliteBook G6 under one cryptographic Owner Vault, connect
+          Windows Companion localhost bridge, and configure distraction blocking rules.
         </p>
       </div>
 
+      {/* HP EliteBook G6 Windows Companion Bridge Card */}
+      <section className="nova-card space-y-3 border-nova-amber/40 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <Monitor className="h-5 w-5 text-nova-amber" />
+            <div>
+              <h3 className="text-sm font-bold text-white">
+                HP EliteBook G6 Windows Companion Bridge (`127.0.0.1:47831`)
+              </h3>
+              <p className="text-xs text-nova-muted">
+                {companionHealth
+                  ? `Linked physical ID: ${companionHealth.deviceId} • LAN ${companionHealth.lanHost}:${companionHealth.lanPort}`
+                  : 'Windows Companion HTTP bridge not detected on localhost. Running in standalone Browser mode.'}
+              </p>
+            </div>
+          </div>
+          <span
+            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-bold ${
+              companionHealth
+                ? 'bg-emerald-500/20 text-emerald-300'
+                : 'bg-slate-800 text-nova-muted'
+            }`}
+          >
+            <Wifi className="h-3.5 w-3.5" />
+            {companionHealth ? `v${companionHealth.agentVersion} Active` : 'Not Detected'}
+          </span>
+        </div>
+
+        {onSaveBridgeToken && (
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <KeyRound className="h-4 w-4 text-nova-muted" />
+            <input
+              type="password"
+              value={tokenInput}
+              onChange={(e) => setTokenInput(e.target.value)}
+              placeholder="Paste Windows Companion Local Bridge Bearer Token (for DPAPI 10-Key AI Vault)..."
+              className="nova-input flex-1 py-1.5 text-xs"
+            />
+            <button
+              type="button"
+              onClick={() => onSaveBridgeToken(tokenInput)}
+              className="nova-btn-secondary py-1.5 text-xs"
+            >
+              Link Bridge Session
+            </button>
+          </div>
+        )}
+      </section>
+
+      {/* Owner Vault QR / 8-Char Pairing + Pending Claims */}
+      <section className="nova-card space-y-4 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="flex items-center gap-2 text-base font-bold text-white">
+              <Link2 className="h-4 w-4 text-nova-amber" />
+              Cryptographic Device Pairing (ECDSA P-256)
+            </h3>
+            <p className="text-xs text-nova-muted">
+              Vault ID: <code>{vaultId || 'Bootstrapping...'}</code> • Active Physical ID:{' '}
+              <code>{localDeviceId}</code>
+            </p>
+          </div>
+        </div>
+
+        {onClaimPairingCode && (
+          <form onSubmit={submitClaim} className="flex flex-wrap gap-2.5">
+            <input
+              type="text"
+              value={pairCodeInput}
+              onChange={(e) => setPairCodeInput(e.target.value)}
+              placeholder="Enter 8-char code from Walpad 8G (e.g. K7M9P2QR) or paste QR JSON..."
+              className="nova-input flex-1"
+            />
+            <button type="submit" className="nova-btn-primary shrink-0">
+              Claim Invite &amp; Sign Proof
+            </button>
+          </form>
+        )}
+
+        {pairMsg && (
+          <div className="rounded-xl border border-nova-amber/40 bg-nova-amber/10 px-3.5 py-2.5 text-xs text-amber-100">
+            {pairMsg}
+          </div>
+        )}
+
+        <div className="rounded-xl border border-nova-border bg-nova-bg p-3 text-xs text-nova-muted">
+          <strong className="text-slate-200">Accountless QR-Only Login Note:</strong> Signing into
+          both Walpad 8G and NOVA Desk with your Google account works immediately on Firebase Spark
+          (free) via ECDSA device certificates. True zero-Google-login QR session minting across
+          unauthenticated devices requires deploying a Firebase Custom Token Minting Cloud Function
+          (Firebase Blaze prerequisite).
+        </div>
+
+        {/* Pending Claim Approvals */}
+        {pairingInvites.filter((i) => i.status === 'CLAIMED').length > 0 && (
+          <div className="space-y-2 pt-2">
+            <p className="text-xs font-bold uppercase tracking-wider text-nova-amber">
+              Pending Pairing Approvals
+            </p>
+            {pairingInvites
+              .filter((i) => i.status === 'CLAIMED')
+              .map((inv) => (
+                <div
+                  key={inv.inviteCode}
+                  className="nova-card-subtle flex flex-wrap items-center justify-between gap-3 p-3 text-xs"
+                >
+                  <div>
+                    <p className="font-bold text-white">
+                      {inv.claimedByDeviceName} ({inv.claimedByPlatform})
+                    </p>
+                    <p className="text-nova-muted">
+                      Code {inv.inviteCode} • Key proof signed
+                    </p>
+                  </div>
+                  {onApproveInvite && (
+                    <button
+                      type="button"
+                      onClick={() => onApproveInvite(inv)}
+                      className="nova-btn-primary py-1.5 text-xs"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" /> Approve Device
+                    </button>
+                  )}
+                </div>
+              ))}
+          </div>
+        )}
+
+        {/* Trusted Cryptographic Devices List */}
+        {trustedDevices.length > 0 && (
+          <div className="space-y-2 pt-1">
+            <p className="text-xs font-bold uppercase tracking-wider text-nova-muted">
+              Trusted Vault Keys ({trustedDevices.length})
+            </p>
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              {trustedDevices.map((td) => (
+                <div
+                  key={td.deviceId}
+                  className="nova-card-subtle flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate font-bold text-white">
+                      {td.deviceName}{' '}
+                      <span className="font-normal text-nova-muted">({td.platform})</span>
+                    </p>
+                    <p className="truncate font-mono text-[11px] text-nova-muted">
+                      {td.revokedAt > 0
+                        ? 'REVOKED'
+                        : td.lanHost
+                        ? `LAN ${td.lanHost}:${td.lanPort}`
+                        : td.pairingMethod}
+                    </p>
+                  </div>
+                  {td.revokedAt === 0 && td.deviceId !== localDeviceId && onRevokeTrustedDevice && (
+                    <button
+                      type="button"
+                      onClick={() => onRevokeTrustedDevice(td.deviceId)}
+                      className="nova-btn-danger py-1 text-xs"
+                    >
+                      Revoke Key
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </section>
+
       {/* Shared Focus Lease Status */}
-      <section className="nova-card space-y-3 border-indigo-500/40 p-5">
+      <section className="nova-card space-y-3 border-nova-border p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h3 className="text-sm font-bold uppercase tracking-wider text-indigo-300">
+            <h3 className="text-sm font-bold uppercase tracking-wider text-nova-amber">
               Cross-Device Focus Lease
             </h3>
             {activeCloudLease ? (
@@ -168,20 +384,20 @@ export function DevicesPage({
               <div
                 key={dev.id}
                 className={`nova-card-subtle space-y-3 p-4 ${
-                  isThis ? 'border-indigo-400/60' : ''
+                  isThis ? 'border-nova-amber/60' : ''
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-start gap-3">
-                    <div className="rounded-xl bg-indigo-500/15 p-2.5 text-indigo-300">
+                    <div className="rounded-xl bg-nova-amber/15 p-2.5 text-nova-amber">
                       <Icon className="h-5 w-5" />
                     </div>
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
                         <p className="font-bold text-white">{dev.deviceName}</p>
                         {isThis && (
-                          <span className="rounded bg-indigo-500/25 px-1.5 py-0.5 text-[10px] font-bold text-indigo-200">
-                            THIS BROWSER
+                          <span className="rounded bg-nova-amber/20 px-1.5 py-0.5 text-[10px] font-bold text-nova-amber">
+                            THIS DEVICE
                           </span>
                         )}
                       </div>
@@ -256,10 +472,10 @@ export function DevicesPage({
       <section className="nova-card space-y-3 p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="flex items-center gap-2 text-base font-bold text-white">
-            <AlarmClock className="h-4 w-4 text-amber-300" />
+            <AlarmClock className="h-4 w-4 text-nova-amber" />
             Wake Alarms &amp; Light Routines ({wakeAlarms.length})
           </h3>
-          <span className="rounded-full bg-slate-700 px-2.5 py-0.5 text-[11px] font-semibold text-slate-200">
+          <span className="rounded-full bg-slate-800 px-2.5 py-0.5 text-[11px] font-semibold text-slate-200">
             Read-Only Android Mirror
           </span>
         </div>
@@ -273,7 +489,7 @@ export function DevicesPage({
                   key={alarm.alarmId}
                   className={`rounded-xl border p-3.5 text-xs ${
                     alarm.enabled
-                      ? 'border-amber-400/35 bg-nova-surfaceAlt/80'
+                      ? 'border-nova-amber/35 bg-nova-surfaceAlt/80'
                       : 'border-white/5 bg-nova-surfaceAlt/40 opacity-75'
                   }`}
                 >
@@ -317,8 +533,8 @@ export function DevicesPage({
           </div>
         ) : (
           <p className="text-xs text-nova-muted">
-            No wake alarms synced yet. Configure your alarms &amp; 25-minute wake routines on NOVA
-            Mobile (Android); desktop/browser clients never schedule wake alarms.
+            No wake alarms synced yet. Configure your alarms on NOVA Mobile (Android); desktop
+            clients never schedule wake alarms.
           </p>
         )}
       </section>
@@ -327,11 +543,11 @@ export function DevicesPage({
       <section className="nova-card space-y-4 p-5">
         <div>
           <h3 className="flex items-center gap-2 text-base font-bold text-white">
-            <Shield className="h-4 w-4 text-indigo-300" /> App &amp; Domain Shield Rules
+            <Shield className="h-4 w-4 text-nova-amber" /> App &amp; Domain Shield Rules
           </h3>
           <p className="text-xs text-nova-muted">
-            Note: <code>youtube.com</code> is kept neutral by default so study lectures work—only
-            explicitly added blocked rules are shielded in Chrome Extension &amp; Windows Companion.
+            <code>youtube.com</code> stays neutral by default so study lectures work—only explicitly
+            added blocked rules are shielded in Chrome Extension &amp; Windows Companion.
           </p>
         </div>
 
@@ -380,7 +596,7 @@ export function DevicesPage({
               type="checkbox"
               checked={ruleBlocked}
               onChange={(e) => setRuleBlocked(e.target.checked)}
-              className="h-4 w-4 accent-indigo-500"
+              className="h-4 w-4 accent-nova-amber"
             />
             Block during Focus Shield sessions across paired extension/companion
           </label>
@@ -393,7 +609,7 @@ export function DevicesPage({
               className="flex items-center justify-between gap-3 rounded-xl bg-nova-surfaceAlt/60 px-3.5 py-2.5 text-xs"
             >
               <div className="flex items-center gap-2.5">
-                <Globe className="h-4 w-4 text-indigo-300" />
+                <Globe className="h-4 w-4 text-nova-amber" />
                 <div>
                   <p className="font-bold text-white">
                     {rule.displayLabel}{' '}
@@ -421,6 +637,25 @@ export function DevicesPage({
           )}
         </div>
       </section>
+
+      {/* Security Audit Trail */}
+      {auditLogs.length > 0 && (
+        <section className="nova-card space-y-2.5 p-5">
+          <h3 className="flex items-center gap-2 text-sm font-bold text-white">
+            <ShieldAlert className="h-4 w-4 text-nova-amber" /> Cryptographic Security Audit Log
+          </h3>
+          {auditLogs.slice(0, 8).map((ev) => (
+            <div key={ev.id} className="nova-card-subtle flex items-center justify-between px-3 py-2 text-xs">
+              <div>
+                <p className="font-semibold text-white">{ev.summary}</p>
+                <p className="text-[11px] text-nova-muted">
+                  {ev.eventType} • {formatRelativeTime(ev.occurredAtMs, nowMs)}
+                </p>
+              </div>
+            </div>
+          ))}
+        </section>
+      )}
     </div>
   );
 }

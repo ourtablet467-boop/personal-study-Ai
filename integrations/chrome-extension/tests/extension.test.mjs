@@ -1,6 +1,11 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  NATIVE_BRIDGE_HOST,
+  NOVA_DATABASE_ID,
+  NOVA_PROJECT_ID
+} from "../nova_constants.js";
+import {
   buildDeviceRegistrationDoc,
   buildDnrDynamicRules,
   buildFirestoreActivityEventDoc,
@@ -16,6 +21,15 @@ import {
 } from "../core_logic.js";
 
 describe("NOVA Chrome Extension Core Logic", () => {
+  it("locks canonical Firebase Project ID, Firestore Database ID, and Native Host", () => {
+    assert.equal(NOVA_PROJECT_ID, "gen-lang-client-0652941312");
+    assert.equal(
+      NOVA_DATABASE_ID,
+      "ai-studio-android-personal-85f6b1cb-a57e-4f2d-8df0-0b33709c3b31"
+    );
+    assert.equal(NATIVE_BRIDGE_HOST, "com.nova.local_bridge");
+  });
+
   it("extracts clean hostnames only for http/https URLs", () => {
     assert.equal(extractHostname("https://www.khanacademy.org/math"), "khanacademy.org");
     assert.equal(extractHostname("chrome://extensions"), null);

@@ -377,3 +377,127 @@ export function computeProfileCompleteness(
   if (records.length > 0) score += 10;
   return Math.min(100, Math.max(0, score));
 }
+
+export type TransportMode =
+  | 'DIRECT_LAN'
+  | 'DIRECT_REMOTE_PEER'
+  | 'SECURE_RELAY'
+  | 'RECONNECTING'
+  | 'OFFLINE';
+
+export interface TrustedDevice {
+  id: string;
+  vaultId: string;
+  deviceId: string;
+  physicalDeviceKey: string;
+  platform: DevicePlatform;
+  deviceName: string;
+  publicKeyBase64: string;
+  keyFingerprint: string;
+  pairingMethod: string;
+  revokedAt: number;
+  lastSeenAt: number;
+  transportCapableLan: boolean;
+  lanHost: string;
+  lanPort: number;
+  approvedByDeviceId: string;
+  appVersion: string;
+}
+
+export interface PairingInvite {
+  id: string;
+  vaultId: string;
+  inviteCode: string;
+  creatorDeviceId: string;
+  creatorDeviceName: string;
+  creatorPublicKeyBase64: string;
+  challengeNonce: string;
+  status: 'PENDING' | 'CLAIMED' | 'APPROVED' | 'CONSUMED' | 'EXPIRED' | 'REJECTED';
+  expiresAtMs: number;
+  claimedByDeviceId: string;
+  claimedByDeviceName: string;
+  claimedByPlatform: string;
+  claimedPublicKeyBase64: string;
+  claimedSignatureBase64: string;
+  lanEndpoint: string;
+}
+
+export interface SecurityAuditEvent {
+  id: string;
+  vaultId: string;
+  actorDeviceId: string;
+  targetDeviceId: string;
+  eventType: string;
+  summary: string;
+  occurredAtMs: number;
+}
+
+export interface TodoItem {
+  id: string;
+  vaultId: string;
+  userId: string;
+  subjectId: string;
+  subjectName: string;
+  title: string;
+  notes: string;
+  dueDateKey: string;
+  completed: boolean;
+  completedAtMs: number;
+  priority: number;
+  sortOrder: number;
+  updatedByDeviceId: string;
+  updatedAtMs: number;
+}
+
+export interface CalendarStudyEvent {
+  id: string;
+  vaultId: string;
+  userId: string;
+  title: string;
+  subjectId: string;
+  dateKey: string;
+  startTimeMinutes: number;
+  durationMinutes: number;
+  eventType: 'STUDY_BLOCK' | 'EXAM' | 'DEADLINE' | 'REMINDER';
+  completed: boolean;
+  updatedByDeviceId: string;
+  updatedAtMs: number;
+}
+
+export interface DDayCountdown {
+  id: string;
+  vaultId: string;
+  userId: string;
+  title: string;
+  targetDateKey: string;
+  isPrimary: boolean;
+  colorIndex: number;
+  updatedAtMs: number;
+}
+
+export interface StudyBookRecord {
+  id: string;
+  vaultId: string;
+  userId: string;
+  title: string;
+  subjectId: string;
+  subjectName: string;
+  totalPages: number;
+  currentPage: number;
+  updatedAtMs: number;
+}
+
+export interface StudyChallengeItem {
+  id: string;
+  vaultId: string;
+  userId: string;
+  title: string;
+  category: string;
+  description: string;
+  targetValue: number;
+  currentProgress: number;
+  unitLabel: string;
+  isOfficial: boolean;
+  joined: boolean;
+  updatedAtMs: number;
+}

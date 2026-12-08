@@ -190,6 +190,10 @@ export async function signOutAndPurgeLocalData(options?: SignOutPurgeOptions): P
 
 export function getLocalDeviceId(): string {
   try {
+    const companionId = window.localStorage.getItem('nova_desk_companion_device_id');
+    if (companionId && /^[a-zA-Z0-9_\-.]{6,120}$/.test(companionId)) {
+      return companionId;
+    }
     const existing = window.localStorage.getItem(DEVICE_ID_KEY);
     if (existing && /^[a-zA-Z0-9_\-.]{6,120}$/.test(existing)) {
       return existing;
@@ -204,6 +208,8 @@ export function getLocalDeviceId(): string {
 
 export function getLocalDeviceName(): string {
   try {
+    const companionName = window.localStorage.getItem('nova_desk_companion_device_name');
+    if (companionName && companionName.trim()) return companionName.trim().slice(0, 80);
     const saved = window.localStorage.getItem(DEVICE_NAME_KEY);
     if (saved && saved.trim()) return saved.trim().slice(0, 80);
   } catch {

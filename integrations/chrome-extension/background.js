@@ -303,15 +303,34 @@ async function syncAllToFirestore() {
     nowMs: Date.now()
   });
 
-  // Upsert BROWSER DeviceRegistration
+  // Attempt to resolve unified physical Windows deviceId via Native Messaging when running on HP EliteBook G6
+  let effectiveDeviceId = refreshedCfg.deviceId;
+  let effectiveDeviceName = refreshedCfg.deviceName || "NOVA Chrome Browser";
+  try {
+    const identResp = await sendNativeMessagePromise({
+      type: "GET_DEVICE_IDENTITY",
+      requestId: `ident_${Date.now()}`
+    });
+    if (identResp && identResp.ok && identResp.deviceId) {
+      effectiveDeviceId = identResp.deviceId;
+      effectiveDeviceName = identResp.deviceName || "HP EliteBook G6";
+      if (refreshedCfg.unifiedWindowsDeviceId !== effectiveDeviceId) {
+        await chrome.storage.local.set({ unifiedWindowsDeviceId: effectiveDeviceId });
+      }
+    }
+  } catch {
+    // Companion offline — standalone browser identity continues honestly
+  }
+
+  // Upsert DeviceRegistration (unified HP EliteBook G6 ID when Companion is attached, else standalone browser ID)
   const nowIso = new Date().toISOString();
   await patchFirestoreDoc(
-    `users/${encodeURIComponent(refreshedCfg.userId)}/devices/${encodeURIComponent(refreshedCfg.deviceId)}`,
+    `users/${encodeURIComponent(refreshedCfg.userId)}/devices/${encodeURIComponent(effectiveDeviceId)}`,
     buildDeviceRegistrationDoc({
       userId: refreshedCfg.userId,
-      deviceId: refreshedCfg.deviceId,
-      platform: "BROWSER",
-      deviceName: refreshedCfg.deviceName || "NOVA Chrome Browser",
+      deviceId: effectiveDeviceId,
+      platform: effectiveDeviceId === refreshedCfg.deviceId ? "BROWSER" : "WINDOWS",
+      deviceName: effectiveDeviceName,
       monitoringEnabled: !refreshedCfg.monitoringPaused,
       shieldEnabled: shieldEnforcing,
       monitoringPaused: Boolean(refreshedCfg.monitoringPaused),
@@ -330,10 +349,10 @@ async function syncAllToFirestore() {
   let synced = 0;
   for (const item of entries) {
     const safeDomain = item.domain.replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 64);
-    const docId = `${refreshedCfg.deviceId}_${dateKey}_${safeDomain}`.slice(0, 120);
+    const docId = `${effectiveDeviceId}_${dateKey}_${safeDomain}`.slice(0, 120);
     const body = buildFirestoreActivityEventDoc({
       userId: refreshedCfg.userId,
-      deviceId: refreshedCfg.deviceId,
+      deviceId: effectiveDeviceId,
       platform: "BROWSER",
       applicationIdentifier: "chrome",
       domain: item.domain,

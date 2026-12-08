@@ -866,6 +866,172 @@ service cloud.firestore {
 
         allow delete: if isOwner(userId) && isValidId(alarmId);
       }
+
+      match /todos/{todoId} {
+        allow get: if isOwner(userId) && isValidId(todoId);
+        allow list: if isOwner(userId);
+        allow create, update: if isOwner(userId) &&
+                                 isValidId(todoId) &&
+                                 incoming().userId == request.auth.uid &&
+                                 incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 240 &&
+                                 incoming().completed is bool &&
+                                 incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+        allow delete: if isOwner(userId) && isValidId(todoId);
+      }
+
+      match /calendarEvents/{eventId} {
+        allow get: if isOwner(userId) && isValidId(eventId);
+        allow list: if isOwner(userId);
+        allow create, update: if isOwner(userId) &&
+                                 isValidId(eventId) &&
+                                 incoming().userId == request.auth.uid &&
+                                 incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 200 &&
+                                 isValidDateKey(incoming().dateKey) &&
+                                 incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+        allow delete: if isOwner(userId) && isValidId(eventId);
+      }
+
+      match /ddays/{ddayId} {
+        allow get: if isOwner(userId) && isValidId(ddayId);
+        allow list: if isOwner(userId);
+        allow create, update: if isOwner(userId) &&
+                                 isValidId(ddayId) &&
+                                 incoming().userId == request.auth.uid &&
+                                 incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 120 &&
+                                 isValidDateKey(incoming().targetDateKey) &&
+                                 incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+        allow delete: if isOwner(userId) && isValidId(ddayId);
+      }
+
+      match /books/{bookId} {
+        allow get: if isOwner(userId) && isValidId(bookId);
+        allow list: if isOwner(userId);
+        allow create, update: if isOwner(userId) &&
+                                 isValidId(bookId) &&
+                                 incoming().userId == request.auth.uid &&
+                                 incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 160 &&
+                                 incoming().totalPages is int && incoming().totalPages >= 1 &&
+                                 incoming().currentPage is int && incoming().currentPage >= 0 &&
+                                 incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+        allow delete: if isOwner(userId) && isValidId(bookId);
+      }
+
+      match /challenges/{challengeId} {
+        allow get: if isOwner(userId) && isValidId(challengeId);
+        allow list: if isOwner(userId);
+        allow create, update: if isOwner(userId) &&
+                                 isValidId(challengeId) &&
+                                 incoming().userId == request.auth.uid &&
+                                 incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 160 &&
+                                 incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+        allow delete: if isOwner(userId) && isValidId(challengeId);
+      }
+    }
+
+    function isVaultMember(vaultId) {
+      let vault = get(/databases/$(database)/documents/ownerVaults/$(vaultId)).data;
+      return isSignedIn() && (
+        vault.ownerUid == request.auth.uid ||
+        (vault.memberUids is list && request.auth.uid in vault.memberUids)
+      );
+    }
+
+    match /ownerVaults/{vaultId} {
+      allow get: if isSignedIn() && isValidId(vaultId) && (
+        resource.data.ownerUid == request.auth.uid ||
+        (resource.data.memberUids is list && request.auth.uid in resource.data.memberUids)
+      );
+      allow list: if false;
+      allow create: if isSignedIn() &&
+                       isValidId(vaultId) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       incoming().vaultId == vaultId &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+      allow update: if isSignedIn() &&
+                       isValidId(vaultId) &&
+                       existing().ownerUid == request.auth.uid &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().vaultId == existing().vaultId &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+      allow delete: if false;
+
+      match /trustedDevices/{deviceId} {
+        allow get, list: if isVaultMember(vaultId);
+        allow create, update: if isVaultMember(vaultId) &&
+                                 isValidId(deviceId) &&
+                                 incoming().vaultId == vaultId &&
+                                 incoming().deviceId == deviceId &&
+                                 incoming().publicKeyBase64 is string &&
+                                 incoming().publicKeyBase64.size() >= 32 &&
+                                 incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+        allow delete: if false;
+      }
+
+      match /pairingInvites/{inviteId} {
+        allow get, list: if isVaultMember(vaultId);
+        allow create: if isVaultMember(vaultId) &&
+                         isValidId(inviteId) &&
+                         incoming().vaultId == vaultId &&
+                         incoming().status == 'PENDING' &&
+                         incoming().expiresAtMs is int;
+        // Either vault member approves/updates, OR signed-in claimant attaches claim signature to PENDING non-expired invite
+        allow update: if (isVaultMember(vaultId) || (
+                            isSignedIn() &&
+                            existing().status == 'PENDING' &&
+                            incoming().status == 'CLAIMED' &&
+                            incoming().claimedByUid == request.auth.uid &&
+                            incoming().claimedPublicKeyBase64 is string &&
+                            incoming().claimedSignatureBase64 is string &&
+                            incoming().vaultId == existing().vaultId &&
+                            incoming().inviteCode == existing().inviteCode &&
+                            incoming().challengeNonce == existing().challengeNonce &&
+                            incoming().diff(existing()).affectedKeys().hasOnly([
+                              'status', 'claimedByUid', 'claimedByDeviceId',
+                              'claimedByDeviceName', 'claimedByPlatform',
+                              'claimedPublicKeyBase64', 'claimedSignatureBase64', 'updatedAt'
+                            ])
+                          )) &&
+                          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+        allow delete: if isVaultMember(vaultId);
+      }
+
+      match /syncEvents/{eventId} {
+        allow get, list: if isVaultMember(vaultId);
+        allow create, update: if isVaultMember(vaultId) &&
+                                 isValidId(eventId) &&
+                                 incoming().vaultId == vaultId &&
+                                 incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+        allow delete: if isVaultMember(vaultId);
+      }
+
+      match /devicePresence/{deviceId} {
+        allow get, list: if isVaultMember(vaultId);
+        allow create, update: if isVaultMember(vaultId) &&
+                                 isValidId(deviceId) &&
+                                 incoming().vaultId == vaultId &&
+                                 incoming().deviceId == deviceId;
+        allow delete: if isVaultMember(vaultId);
+      }
+
+      match /auditLogs/{auditId} {
+        allow get, list: if isVaultMember(vaultId);
+        allow create: if isVaultMember(vaultId) &&
+                         isValidId(auditId) &&
+                         incoming().vaultId == vaultId &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+        allow update, delete: if false;
+      }
+    }
+
+    match /pairingLookup/{inviteCode} {
+      // Exact code lookup only — never listable to prevent invite enumeration
+      allow get: if isSignedIn() && isValidId(inviteCode);
+      allow list: if false;
+      allow create: if isSignedIn() &&
+                       isValidId(inviteCode) &&
+                       incoming().inviteCode == inviteCode &&
+                       isVaultMember(incoming().vaultId);
+      allow update, delete: if isSignedIn() && isVaultMember(existing().vaultId);
     }
   }
 }

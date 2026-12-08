@@ -1,8 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Archive,
   ArchiveRestore,
+  Award,
   Bot,
+  Flame,
   Lightbulb,
   Pause,
   Pencil,
@@ -15,7 +17,7 @@ import {
   X
 } from 'lucide-react';
 import type { FullProgressAnalytics } from '../lib/analytics';
-import { formatMinutesCompact } from '../lib/dateUtils';
+import { formatDurationHms } from '../lib/dateUtils';
 import type {
   DayOfWeekKey,
   PseudoRivalPreset,
@@ -25,12 +27,19 @@ import type {
   RivalAvatarStyle,
   RivalDifficulty,
   RivalStudyWindow,
+  StudyChallengeItem,
   StudyLog,
   StudySubject,
   StudyTopic,
   UserProfile
 } from '../lib/models';
-import { DAY_LABELS, DAY_OF_WEEK_KEYS, SUBJECT_COLORS } from '../lib/models';
+import {
+  DAY_LABELS,
+  DAY_OF_WEEK_KEYS,
+  LEADERBOARD_TIERS,
+  SUBJECT_COLORS,
+  tierForXp
+} from '../lib/models';
 import {
   buildReadingRoomParticipants,
   DIFFICULTY_DEFAULTS,
@@ -46,13 +55,16 @@ interface BattlePageProps {
   topics: StudyTopic[];
   logs: StudyLog[];
   rivals: PseudoRivalProfile[];
+  challenges?: StudyChallengeItem[];
   isFocusing: boolean;
   activeFocusSubject: string;
   activeFocusElapsedMin: number;
+  activeFocusElapsedSec?: number;
   activeFocusTargetMin: number;
   onSaveRival: (rival: Omit<PseudoRivalProfile, 'userId'>) => Promise<void>;
   onSeedStarters: () => Promise<void>;
   onDeleteRival: (rivalId: string) => Promise<void>;
+  onUpsertChallenge?: (c: Partial<StudyChallengeItem> & { title: string }) => Promise<void>;
 }
 
 const FILTER_OPTIONS: Array<{ id: ReadingRoomFilter; label: string }> = [
@@ -237,20 +249,33 @@ export function BattlePage({
   topics,
   logs,
   rivals,
+  challenges = [],
   isFocusing,
   activeFocusSubject,
   activeFocusElapsedMin,
+  activeFocusElapsedSec = 0,
   activeFocusTargetMin,
   onSaveRival,
   onSeedStarters,
-  onDeleteRival
+  onDeleteRival,
+  onUpsertChallenge
 }: BattlePageProps) {
+  const [battleSubTab, setBattleSubTab] = useState<'ROOM' | 'CHALLENGES' | 'RANKINGS'>('ROOM');
   const [filter, setFilter] = useState<ReadingRoomFilter>('TODAY');
   const [selectedSubject, setSelectedSubject] = useState(subjects[0]?.name ?? 'Physics');
   const [showArchived, setShowArchived] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
   const [draft, setDraft] = useState<RivalDraftState>(() => createDraftFromProfile(profile, null));
   const [saving, setSaving] = useState(false);
+  const [tickSec, setTickSec] = useState(() => Math.floor(Date.now() / 1000));
+  const [newChallengeTitle, setNewChallengeTitle] = useState('');
+
+  useEffect(() => {
+    const t = window.setInterval(() => {
+      setTickSec(Math.floor(Date.now() / 1000));
+    }, 1000);
+    return () => window.clearInterval(t);
+  }, []);
 
   const activeRivals = useMemo(() => rivals.filter((r) => !r.archived), [rivals]);
   const archivedRivals = useMemo(() => rivals.filter((r) => r.archived), [rivals]);
@@ -352,17 +377,18 @@ export function BattlePage({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="flex items-center gap-2 text-2xl font-extrabold text-white">
-            <Swords className="h-6 w-6 text-violet-400" />
-            Private Study Reading Room &amp; Battle Arena
+            <Swords className="h-6 w-6 text-nova-amber" />
+            Study Battle &amp; Live Reading Room
           </h2>
           <p className="text-sm text-nova-muted">
-            Co-study desk simulation sharing identical deterministic math with NOVA Android.
+            Co-study desk simulation &amp; challenges synced with NOVA Android. Never merged with
+            personal Statistics.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
           {rivals.length === 0 && (
             <button type="button" onClick={onSeedStarters} className="nova-btn-secondary">
-              <Sparkles className="h-4 w-4 text-amber-300" /> Load 3 Starter Rivals
+              <Sparkles className="h-4 w-4 text-nova-amber" /> Load 3 Starter Rivals
             </button>
           )}
           <button type="button" onClick={openCreateModal} className="nova-btn-primary">
@@ -371,9 +397,33 @@ export function BattlePage({
         </div>
       </div>
 
+      {/* YPT-Style Battle Subtabs: Reading Room | Challenges | Rankings */}
+      <div className="flex flex-wrap gap-2 border-b border-nova-border pb-2">
+        {(
+          [
+            { id: 'ROOM', label: `Reading Room (${participants.filter((p) => p.status === 'STUDYING').length} Studying)` },
+            { id: 'CHALLENGES', label: `Challenges (${challenges.length})` },
+            { id: 'RANKINGS', label: 'League Standings' }
+          ] as const
+        ).map((st) => (
+          <button
+            key={st.id}
+            type="button"
+            onClick={() => setBattleSubTab(st.id)}
+            className={`rounded-xl px-4 py-2 text-xs font-bold transition ${
+              battleSubTab === st.id
+                ? 'bg-nova-amber text-[#140B03]'
+                : 'bg-nova-surfaceAlt text-nova-muted hover:text-white'
+            }`}
+          >
+            {st.label}
+          </button>
+        ))}
+      </div>
+
       {/* Transparency Banner */}
-      <div className="flex items-start gap-3 rounded-xl border border-violet-500/40 bg-violet-500/10 p-3.5 text-xs text-violet-100">
-        <Bot className="mt-0.5 h-4 w-4 shrink-0 text-violet-300" />
+      <div className="flex items-start gap-3 rounded-xl border border-nova-border bg-nova-surface p-3.5 text-xs text-slate-200">
+        <Bot className="mt-0.5 h-4 w-4 shrink-0 text-nova-amber" />
         <p>
           <strong>AI Simulation Notice:</strong> Competitors marked <em>AI Sim</em> are private
           bounded study pacing simulations (capped at healthy 9h/day max with breaks &amp; weekly
@@ -789,220 +839,366 @@ export function BattlePage({
         </form>
       )}
 
-      {/* Filter Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-2">
-          {FILTER_OPTIONS.map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              onClick={() => setFilter(opt.id)}
-              className={`rounded-xl px-3.5 py-2 text-xs font-bold ${
-                filter === opt.id
-                  ? 'bg-violet-500 text-white'
-                  : 'bg-nova-surfaceAlt text-nova-muted hover:text-white'
-              }`}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
-        <div className="flex items-center gap-2">
-          {archivedRivals.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setShowArchived((v) => !v)}
-              className="rounded-xl border border-nova-border px-3 py-2 text-xs font-semibold text-nova-muted hover:text-white"
-            >
-              {showArchived ? 'Hide' : 'Show'} Archived ({archivedRivals.length})
-            </button>
-          )}
-          {filter === 'BY_SUBJECT' && (
-            <input
-              type="text"
-              value={selectedSubject}
-              onChange={(e) => setSelectedSubject(e.target.value)}
-              placeholder="Filter subject name..."
-              className="nova-input max-w-xs"
-            />
-          )}
-        </div>
-      </div>
+      {battleSubTab === 'ROOM' && (
+        <>
+          {/* Filter Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap gap-2">
+              {FILTER_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setFilter(opt.id)}
+                  className={`rounded-xl px-3.5 py-2 text-xs font-bold ${
+                    filter === opt.id
+                      ? 'bg-nova-amber text-[#140B03]'
+                      : 'bg-nova-surfaceAlt text-nova-muted hover:text-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-2">
+              {archivedRivals.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowArchived((v) => !v)}
+                  className="rounded-xl border border-nova-border px-3 py-2 text-xs font-semibold text-nova-muted hover:text-white"
+                >
+                  {showArchived ? 'Hide' : 'Show'} Archived ({archivedRivals.length})
+                </button>
+              )}
+              {filter === 'BY_SUBJECT' && (
+                <input
+                  type="text"
+                  value={selectedSubject}
+                  onChange={(e) => setSelectedSubject(e.target.value)}
+                  placeholder="Filter subject name..."
+                  className="nova-input max-w-xs"
+                />
+              )}
+            </div>
+          </div>
 
-      {/* Live Reading Room Desk Cards */}
-      <div className="space-y-3">
-        {participants.map((p) => {
-          const rivalModel = p.isPseudoRival ? rivals.find((r) => r.id === p.id) : undefined;
-          const isStudying = p.status === 'STUDYING';
-          const blockPct = Math.min(
-            100,
-            Math.round((p.sessionElapsedMin / Math.max(1, p.sessionTargetMin)) * 100)
-          );
-          return (
-            <div
-              key={p.id}
-              className={`nova-card relative overflow-hidden p-4 ${
-                p.isCurrentUser
-                  ? 'border-emerald-500/60 bg-emerald-500/5'
-                  : isStudying
-                  ? 'border-amber-400/50'
-                  : ''
-              }`}
-            >
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex items-center gap-3.5">
-                  <div
-                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-sm font-black ${
-                      p.rank === 1
-                        ? 'bg-amber-500/20 text-amber-300'
-                        : 'bg-nova-surfaceAlt text-slate-200'
-                    }`}
-                  >
-                    #{p.rank}
-                  </div>
-                  <RivalAvatarBadge
-                    style={p.avatarStyle}
-                    themeIndex={p.colorThemeIndex}
-                    status={p.status}
-                  />
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-bold text-white">{p.displayName}</span>
-                      <span
-                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                          p.isPseudoRival
-                            ? 'bg-violet-500/20 text-violet-200'
-                            : 'bg-emerald-500/20 text-emerald-200'
+          {/* Live Reading Room Desk Cards with Ticking Seconds */}
+          <div className="space-y-3">
+            {participants.map((p, idx) => {
+              const rivalModel = p.isPseudoRival ? rivals.find((r) => r.id === p.id) : undefined;
+              const isStudying = p.status === 'STUDYING';
+              const liveTotalSeconds = p.isCurrentUser
+                ? p.periodStudiedMinutes * 60 + (isFocusing ? activeFocusElapsedSec % 60 : 0)
+                : p.periodStudiedMinutes * 60 + (isStudying ? (tickSec + idx * 17) % 60 : 0);
+              const blockPct = Math.min(
+                100,
+                Math.round((p.sessionElapsedMin / Math.max(1, p.sessionTargetMin)) * 100)
+              );
+              return (
+                <div
+                  key={p.id}
+                  className={`nova-card relative overflow-hidden p-4 ${
+                    p.isCurrentUser
+                      ? 'border-emerald-500/60 bg-emerald-500/5'
+                      : isStudying
+                      ? 'border-nova-amber/50'
+                      : ''
+                  }`}
+                >
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex items-center gap-3.5">
+                      <div
+                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-sm font-black ${
+                          p.rank === 1
+                            ? 'bg-nova-amber/20 text-nova-amber'
+                            : 'bg-nova-surfaceAlt text-slate-200'
                         }`}
                       >
-                        {p.isPseudoRival ? 'AI Sim' : 'Real You'}
-                      </span>
-                      <span
-                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                          isStudying
-                            ? 'bg-amber-500/20 text-amber-200'
-                            : p.status === 'ON_BREAK'
-                            ? 'bg-sky-500/20 text-sky-200'
-                            : 'bg-slate-700 text-slate-300'
-                        }`}
-                      >
-                        <Lightbulb className="h-3 w-3" />
-                        {p.status.replace('_', ' ')}
-                      </span>
+                        #{p.rank}
+                      </div>
+                      <RivalAvatarBadge
+                        style={p.avatarStyle}
+                        themeIndex={p.colorThemeIndex}
+                        status={p.status}
+                      />
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-white">{p.displayName}</span>
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                              p.isPseudoRival
+                                ? 'bg-violet-500/20 text-violet-200'
+                                : 'bg-emerald-500/20 text-emerald-200'
+                            }`}
+                          >
+                            {p.isPseudoRival ? 'AI Sim' : 'Real You'}
+                          </span>
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                              isStudying
+                                ? 'bg-nova-amber/20 text-nova-amber'
+                                : p.status === 'ON_BREAK'
+                                ? 'bg-sky-500/20 text-sky-200'
+                                : 'bg-slate-700 text-slate-300'
+                            }`}
+                          >
+                            <Lightbulb className="h-3 w-3" />
+                            {p.status.replace('_', ' ')}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 text-xs text-nova-muted">
+                          {p.activeSubject} • {p.sessionElapsedMin}/{p.sessionTargetMin}m block •{' '}
+                          {p.streakDays}d streak
+                          {rivalModel?.goalNote ? ` • ${rivalModel.goalNote}` : ''}
+                        </p>
+                      </div>
                     </div>
-                    <p className="mt-0.5 text-xs text-nova-muted">
-                      {p.activeSubject} • {p.sessionElapsedMin}/{p.sessionTargetMin}m block •{' '}
-                      {p.streakDays}d streak
-                      {rivalModel?.goalNote ? ` • ${rivalModel.goalNote}` : ''}
-                    </p>
+
+                    <div className="flex items-center justify-between gap-4 sm:justify-end">
+                      <div className="text-right">
+                        <p className="font-mono text-base font-extrabold text-white nova-tnum">
+                          {formatDurationHms(liveTotalSeconds)}
+                        </p>
+                        <p className="text-xs font-semibold text-nova-amber nova-tnum">
+                          {p.scorePoints} pts
+                        </p>
+                      </div>
+                      {rivalModel && (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            title="Edit Rival"
+                            onClick={() => openEditModal(rivalModel)}
+                            className="rounded-lg p-2 text-nova-muted hover:bg-nova-surfaceAlt hover:text-sky-300"
+                          >
+                            <Pencil className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            title={rivalModel.paused ? 'Resume' : 'Pause'}
+                            onClick={() => onSaveRival({ ...rivalModel, paused: !rivalModel.paused })}
+                            className="rounded-lg p-2 text-nova-muted hover:bg-nova-surfaceAlt hover:text-white"
+                          >
+                            {rivalModel.paused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
+                          </button>
+                          <button
+                            type="button"
+                            title="Reset Simulation History"
+                            onClick={() =>
+                              onSaveRival({ ...rivalModel, historyResetEpochMs: Date.now() })
+                            }
+                            className="rounded-lg p-2 text-nova-muted hover:bg-nova-surfaceAlt hover:text-white"
+                          >
+                            <RotateCcw className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            title="Archive Rival"
+                            onClick={() => onSaveRival({ ...rivalModel, archived: true })}
+                            className="rounded-lg p-2 text-nova-muted hover:bg-nova-surfaceAlt hover:text-amber-300"
+                          >
+                            <Archive className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            title="Delete Rival"
+                            onClick={() => onDeleteRival(rivalModel.id)}
+                            className="rounded-lg p-2 text-nova-muted hover:bg-rose-500/15 hover:text-rose-300"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Block Progress Strip */}
+                  <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-nova-bg">
+                    <div
+                      className={`h-full rounded-full transition-all ${
+                        p.isCurrentUser ? 'bg-emerald-400' : isStudying ? 'bg-nova-amber' : 'bg-sky-400'
+                      }`}
+                      style={{ width: `${blockPct}%` }}
+                    />
                   </div>
                 </div>
+              );
+            })}
+          </div>
 
-                <div className="flex items-center justify-between gap-4 sm:justify-end">
-                  <div className="text-right">
-                    <p className="text-base font-extrabold text-white">
-                      {formatMinutesCompact(p.periodStudiedMinutes)}
-                    </p>
-                    <p className="text-xs font-semibold text-indigo-300">{p.scorePoints} pts</p>
+          {/* Archived Rivals Section */}
+          {showArchived && archivedRivals.length > 0 && (
+            <div className="nova-card space-y-3 p-4">
+              <h3 className="text-sm font-bold text-nova-muted">Archived Pseudo Rivals</h3>
+              {archivedRivals.map((r) => (
+                <div
+                  key={r.id}
+                  className="flex items-center justify-between rounded-xl bg-nova-surfaceAlt px-3.5 py-2.5 text-sm"
+                >
+                  <div>
+                    <span className="font-semibold text-slate-200">{r.displayName}</span>
+                    <span className="ml-2 text-xs text-nova-muted">
+                      ({r.difficulty} • {r.subjectsCsv})
+                    </span>
                   </div>
-                  {rivalModel && (
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        title="Edit Rival"
-                        onClick={() => openEditModal(rivalModel)}
-                        className="rounded-lg p-2 text-nova-muted hover:bg-nova-surfaceAlt hover:text-sky-300"
-                      >
-                        <Pencil className="h-4 w-4" />
-                      </button>
-                      <button
-                        type="button"
-                        title={rivalModel.paused ? 'Resume' : 'Pause'}
-                        onClick={() => onSaveRival({ ...rivalModel, paused: !rivalModel.paused })}
-                        className="rounded-lg p-2 text-nova-muted hover:bg-nova-surfaceAlt hover:text-white"
-                      >
-                        {rivalModel.paused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
-                      </button>
-                      <button
-                        type="button"
-                        title="Reset Simulation History"
-                        onClick={() =>
-                          onSaveRival({ ...rivalModel, historyResetEpochMs: Date.now() })
-                        }
-                        className="rounded-lg p-2 text-nova-muted hover:bg-nova-surfaceAlt hover:text-white"
-                      >
-                        <RotateCcw className="h-4 w-4" />
-                      </button>
-                      <button
-                        type="button"
-                        title="Archive Rival"
-                        onClick={() => onSaveRival({ ...rivalModel, archived: true })}
-                        className="rounded-lg p-2 text-nova-muted hover:bg-nova-surfaceAlt hover:text-amber-300"
-                      >
-                        <Archive className="h-4 w-4" />
-                      </button>
-                      <button
-                        type="button"
-                        title="Delete Rival"
-                        onClick={() => onDeleteRival(rivalModel.id)}
-                        className="rounded-lg p-2 text-nova-muted hover:bg-rose-500/15 hover:text-rose-300"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onSaveRival({ ...r, archived: false })}
+                      className="inline-flex items-center gap-1 rounded-lg bg-nova-amber/20 px-2.5 py-1 text-xs font-bold text-nova-amber hover:bg-nova-amber/30"
+                    >
+                      <ArchiveRestore className="h-3.5 w-3.5" /> Restore
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteRival(r.id)}
+                      className="rounded-lg p-1.5 text-nova-muted hover:text-rose-300"
+                      title="Delete permanently"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+
+      {battleSubTab === 'CHALLENGES' && (
+        <section className="space-y-4">
+          {onUpsertChallenge && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!newChallengeTitle.trim()) return;
+                await onUpsertChallenge({
+                  title: newChallengeTitle.trim(),
+                  category: 'STUDY_PLAN',
+                  targetValue: 7,
+                  currentProgress: 0,
+                  unitLabel: 'days',
+                  joined: true
+                });
+                setNewChallengeTitle('');
+              }}
+              className="nova-card flex gap-2.5 p-4"
+            >
+              <input
+                type="text"
+                value={newChallengeTitle}
+                onChange={(e) => setNewChallengeTitle(e.target.value)}
+                placeholder="Start a 7-day wake-up, sit-down, or physics sprint challenge..."
+                className="nova-input flex-1"
+              />
+              <button type="submit" className="nova-btn-primary shrink-0">
+                <Plus className="h-4 w-4" /> Create
+              </button>
+            </form>
+          )}
+          <div className="grid gap-3 sm:grid-cols-2">
+            {challenges.map((ch) => {
+              const pct = Math.min(
+                100,
+                Math.round((ch.currentProgress / Math.max(1, ch.targetValue)) * 100)
+              );
+              return (
+                <div key={ch.id} className="nova-card space-y-2.5 p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-nova-amber/15 px-2.5 py-0.5 text-[10px] font-bold text-nova-amber">
+                      <Flame className="h-3 w-3" /> {ch.category.replace('_', ' ')}
+                    </span>
+                    <span className="font-mono text-xs font-bold text-white nova-tnum">
+                      {ch.currentProgress}/{ch.targetValue} {ch.unitLabel}
+                    </span>
+                  </div>
+                  <p className="text-sm font-bold text-white">{ch.title}</p>
+                  <div className="h-1.5 overflow-hidden rounded-full bg-nova-bg">
+                    <div className="h-full rounded-full bg-nova-amber" style={{ width: `${pct}%` }} />
+                  </div>
+                  {onUpsertChallenge && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpsertChallenge({
+                          ...ch,
+                          joined: true,
+                          currentProgress: Math.min(ch.targetValue, ch.currentProgress + 1)
+                        })
+                      }
+                      className="nova-btn-secondary w-full py-1.5 text-xs"
+                    >
+                      Log +1 {ch.unitLabel}
+                    </button>
                   )}
                 </div>
+              );
+            })}
+            {challenges.length === 0 && (
+              <div className="nova-card p-6 text-center text-sm text-nova-muted sm:col-span-2">
+                No study challenges active yet. Create one above to sync across your devices.
               </div>
+            )}
+          </div>
+        </section>
+      )}
 
-              {/* Block Progress Strip */}
-              <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-nova-bg">
-                <div
-                  className={`h-full rounded-full transition-all ${
-                    p.isCurrentUser ? 'bg-emerald-400' : isStudying ? 'bg-amber-400' : 'bg-sky-400'
-                  }`}
-                  style={{ width: `${blockPct}%` }}
-                />
-              </div>
-            </div>
-          );
-        })}
-      </div>
-
-      {/* Archived Rivals Section */}
-      {showArchived && archivedRivals.length > 0 && (
-        <div className="nova-card space-y-3 p-4">
-          <h3 className="text-sm font-bold text-nova-muted">Archived Pseudo Rivals</h3>
-          {archivedRivals.map((r) => (
-            <div
-              key={r.id}
-              className="flex items-center justify-between rounded-xl bg-nova-surfaceAlt px-3.5 py-2.5 text-sm"
-            >
-              <div>
-                <span className="font-semibold text-slate-200">{r.displayName}</span>
-                <span className="ml-2 text-xs text-nova-muted">
-                  ({r.difficulty} • {r.subjectsCsv})
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => onSaveRival({ ...r, archived: false })}
-                  className="inline-flex items-center gap-1 rounded-lg bg-indigo-500/20 px-2.5 py-1 text-xs font-bold text-indigo-200 hover:bg-indigo-500/30"
-                >
-                  <ArchiveRestore className="h-3.5 w-3.5" /> Restore
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onDeleteRival(r.id)}
-                  className="rounded-lg p-1.5 text-nova-muted hover:text-rose-300"
-                  title="Delete permanently"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
+      {battleSubTab === 'RANKINGS' && (
+        <section className="space-y-4">
+          {(() => {
+            const derivedXp = Math.max(
+              0,
+              profile.xpPoints +
+                analytics.verifiedStudyMinutesWeek * 2 +
+                analytics.completedTopicsCount * 20
+            );
+            const currentTier = tierForXp(derivedXp);
+            return (
+              <>
+                <div className="nova-card flex items-center justify-between gap-4 border-nova-amber/40 p-5">
+                  <div className="flex items-center gap-3">
+                    <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-nova-amber/20 text-nova-amber">
+                      <Award className="h-6 w-6" />
+                    </div>
+                    <div>
+                      <p className="text-xs font-bold uppercase tracking-wider text-nova-amber">
+                        {currentTier.badgeTag} • Real Verified League
+                      </p>
+                      <h3 className="text-xl font-extrabold text-white">
+                        {profile.displayName} — {currentTier.title}
+                      </h3>
+                    </div>
+                  </div>
+                  <p className="font-mono text-2xl font-black text-nova-amber nova-tnum">
+                    {derivedXp.toLocaleString()} XP
+                  </p>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  {LEADERBOARD_TIERS.map((tier) => {
+                    const unlocked = derivedXp >= tier.minXp;
+                    return (
+                      <div
+                        key={tier.id}
+                        className={`nova-card p-4 ${
+                          currentTier.id === tier.id
+                            ? 'border-nova-amber bg-nova-amber/10'
+                            : unlocked
+                            ? 'border-emerald-500/30'
+                            : 'opacity-65'
+                        }`}
+                      >
+                        <p className="text-xs font-bold text-nova-muted">{tier.badgeTag}</p>
+                        <p className="mt-1 text-base font-extrabold text-white">{tier.title}</p>
+                        <p className="font-mono text-xs text-nova-muted nova-tnum">
+                          {tier.minXp.toLocaleString()}+ XP
+                        </p>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            );
+          })()}
+        </section>
       )}
     </div>
   );

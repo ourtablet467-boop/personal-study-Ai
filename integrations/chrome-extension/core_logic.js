@@ -381,6 +381,16 @@ export async function syncWindowsNativeBridge({
     return { connected: false, uploaded: 0, acked: 0, ping };
   }
 
+  const identityRes = await sendNative({
+    type: "GET_DEVICE_IDENTITY",
+    requestId: `ident_${Date.now()}`
+  }).catch(() => null);
+
+  const unifiedDeviceId =
+    (identityRes && identityRes.ok && identityRes.deviceId) ||
+    ping.deviceId ||
+    "";
+
   const batch = await sendNative({
     type: "FETCH_PENDING",
     requestId: `fetch_${Date.now()}`,
@@ -388,11 +398,14 @@ export async function syncWindowsNativeBridge({
     limit: 50
   });
   if (!batch || !batch.ok) {
-    return { connected: true, uploaded: 0, acked: 0, ping };
+    return { connected: true, unifiedDeviceId, uploaded: 0, acked: 0, ping, identity: identityRes };
   }
 
   if (batch.device && typeof uploadWindowsDevice === "function") {
-    await uploadWindowsDevice(batch.device);
+    await uploadWindowsDevice({
+      ...batch.device,
+      deviceId: unifiedDeviceId || batch.device.deviceId
+    });
   }
 
   const events = Array.isArray(batch.events) ? batch.events : [];
@@ -431,7 +444,10 @@ export async function syncWindowsNativeBridge({
   return {
     connected: true,
     agentVersion: ping.agentVersion,
-    windowsDeviceId: ping.deviceId,
+    windowsDeviceId: unifiedDeviceId,
+    unifiedDeviceId,
+    bridgePort: identityRes?.bridgePort || 47831,
+    lanPort: identityRes?.lanPort || 47832,
     queueDepth: ping.queueDepth,
     uploaded: ackIds.length,
     acked: ackedCount

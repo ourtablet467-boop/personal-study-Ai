@@ -379,6 +379,257 @@ class WindowsCompanionTestSuite(unittest.TestCase):
         self.assertEqual(loaded["poll_interval_seconds"], 2)
         self.assertEqual(loaded["rules"]["code.exe"], "PRODUCTIVE")
 
+    def test_dpapi_identity_ecdsa_ecdh_and_hkdf_symmetry(self) -> None:
+        from crypto_identity import (
+            WindowsIdentityManager,
+            ecdh_p256_shared_secret,
+            generate_p256_keypair,
+            hkdf_sha256,
+            verify_p256_sha256,
+        )
+        import base64
+
+        mgr = WindowsIdentityManager(self.tmp_path, device_name="HP EliteBook G6")
+        id1 = mgr.get_or_create_identity()
+        id2 = mgr.get_or_create_identity()
+        self.assertEqual(id1.device_id, id2.device_id)
+        self.assertTrue(id1.device_id.startswith("nova_win_"))
+        self.assertEqual(id1.public_key_b64, id2.public_key_b64)
+
+        payload = b"vault_u1|PAIR9900|nonce_abc|nova_win"
+        sig_b64 = mgr.sign_data_b64(payload)
+        self.assertTrue(
+            verify_p256_sha256(
+                base64.b64decode(id1.public_key_b64),
+                payload,
+                base64.b64decode(sig_b64),
+            )
+        )
+        self.assertFalse(
+            verify_p256_sha256(
+                base64.b64decode(id1.public_key_b64),
+                b"tampered",
+                base64.b64decode(sig_b64),
+            )
+        )
+
+        # ECDH + HKDF symmetry
+        priv_a, pub_a = generate_p256_keypair()
+        priv_b, pub_b = generate_p256_keypair()
+        sec_a = hkdf_sha256(ecdh_p256_shared_secret(priv_a, pub_b), b"salt123")
+        sec_b = hkdf_sha256(ecdh_p256_shared_secret(priv_b, pub_a), b"salt123")
+        self.assertEqual(sec_a, sec_b)
+        self.assertEqual(len(sec_a), 32)
+
+    def test_ai_vault_router_10_slot_limit_secret_isolation_and_429_failover(self) -> None:
+        from crypto_identity import WindowsIdentityManager
+        from local_bridge_server import AiVaultRouter, MAX_AI_SLOTS
+
+        mgr = WindowsIdentityManager(self.tmp_path)
+        router = AiVaultRouter(mgr, self.store)
+
+        for i in range(1, MAX_AI_SLOTS + 1):
+            slot = router.upsert_slot(
+                {
+                    "slotId": f"slot_{i}",
+                    "label": f"Gemini {i}",
+                    "providerKind": "GEMINI",
+                    "modelName": "gemini-2.5-flash",
+                    "apiKey": f"AIzaSySecretUnitKey000{i}",
+                    "priorityOrder": i,
+                    "assignedTasks": ["chat", "nudge"],
+                }
+            )
+            self.assertTrue(slot["hasStoredKey"])
+            self.assertNotIn("apiKey", slot)
+            self.assertNotIn("SecretUnitKey", slot["maskedKeyPreview"])
+
+        with self.assertRaises(ValueError):
+            router.upsert_slot({"slotId": "slot_11", "label": "Overflow", "apiKey": "AIzaSyOverflow"})
+
+        # Verify raw API key NEVER leaks into SQLite state JSON
+        raw_state = self.store.get_state(AiVaultRouter.SLOTS_STATE_KEY, "")
+        self.assertNotIn("AIzaSySecretUnitKey", raw_state)
+
+        attempted = []
+
+        def fake_transport(slot: dict, key: str, prompt: str) -> str:
+            attempted.append(slot["slotId"])
+            self.assertTrue(key.startswith("AIzaSySecretUnitKey"))
+            if slot["slotId"] == "slot_1":
+                raise RuntimeError("HTTP 429 quota exhausted")
+            return f"ok-from-{slot['slotId']}"
+
+        res = router.execute_chat(prompt="Review physics", task="chat", transport_override=fake_transport)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["usedSlotId"], "slot_2")
+        self.assertEqual(attempted, ["slot_1", "slot_2"])
+
+        # slot_1 must now be in cooldown and skipped by select_candidates
+        cands = router.select_candidates("chat")
+        self.assertFalse(any(s["slotId"] == "slot_1" for s in cands))
+        self.assertEqual(cands[0]["slotId"], "slot_2")
+
+    def test_local_bridge_server_bearer_auth_and_slot_crud(self) -> None:
+        from crypto_identity import WindowsIdentityManager
+        from local_bridge_server import LocalBridgeServer
+        import json
+        from urllib.error import HTTPError
+        from urllib.request import Request, urlopen
+
+        mgr = WindowsIdentityManager(self.tmp_path)
+        token = mgr.get_or_create_bridge_token()
+        bridge = LocalBridgeServer(identity_manager=mgr, store=self.store, lan_port_fn=lambda: 47832, port=0)
+        port = bridge.start()
+        try:
+            base = f"http://127.0.0.1:{port}"
+            # /v1/health is open
+            with urlopen(f"{base}/v1/health", timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                health = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(health["ok"])
+                self.assertEqual(health["lanPort"], 47832)
+
+            # /v1/identity rejects unauthenticated call
+            with self.assertRaises(HTTPError) as ctx:
+                urlopen(f"{base}/v1/identity", timeout=5)
+            self.assertEqual(ctx.exception.code, 401)
+
+            # Authenticated /v1/ai/slots POST -> GET -> DELETE
+            req_post = Request(
+                f"{base}/v1/ai/slots",
+                data=json.dumps(
+                    {
+                        "slotId": "gemini_1",
+                        "label": "Main Gemini",
+                        "providerKind": "GEMINI",
+                        "modelName": "gemini-2.5-flash",
+                        "apiKey": "AIzaSyBridgeKey1234",
+                    }
+                ).encode("utf-8"),
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                method="POST",
+            )
+            with urlopen(req_post, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+
+            req_get = Request(f"{base}/v1/ai/slots", headers={"Authorization": f"Bearer {token}"}, method="GET")
+            with urlopen(req_get, timeout=5) as resp:
+                slots_data = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(len(slots_data["slots"]), 1)
+                self.assertNotIn("apiKey", slots_data["slots"][0])
+
+            req_del = Request(f"{base}/v1/ai/slots/gemini_1", headers={"Authorization": f"Bearer {token}"}, method="DELETE")
+            with urlopen(req_del, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+        finally:
+            bridge.stop()
+
+    def test_lan_sync_websocket_mutual_auth_hmac_and_replay_rejection(self) -> None:
+        import base64
+        import hashlib
+        import hmac
+        import json
+        import secrets
+        import socket
+        import threading
+        import time
+
+        from crypto_identity import (
+            WindowsIdentityManager,
+            ecdh_p256_shared_secret,
+            generate_p256_keypair,
+            hkdf_sha256,
+            sign_p256_sha256,
+            verify_p256_sha256,
+        )
+        from lan_sync_server import LanSyncServer, _encode_ws_text_frame, _read_ws_frame
+
+        received = []
+        done_evt = threading.Event()
+
+        def on_evt(ev: dict) -> None:
+            received.append(ev)
+            done_evt.set()
+
+        mgr = WindowsIdentityManager(self.tmp_path)
+        srv = LanSyncServer(mgr, host="127.0.0.1", port=0, on_sync_event=on_evt)
+        port = srv.start()
+        sock = None
+        try:
+            sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+            ws_key = base64.b64encode(secrets.token_bytes(16)).decode("ascii")
+            handshake = (
+                f"GET /ws HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{port}\r\n"
+                f"Upgrade: websocket\r\n"
+                f"Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Key: {ws_key}\r\n"
+                f"Sec-WebSocket-Version: 13\r\n\r\n"
+            )
+            sock.sendall(handshake.encode("ascii"))
+            raw_hdr = b""
+            while b"\r\n\r\n" not in raw_hdr:
+                raw_hdr += sock.recv(1024)
+            self.assertIn(b"101 Switching Protocols", raw_hdr)
+
+            # Client EC identity + ephemeral ECDH keypair
+            c_priv, c_pub = generate_p256_keypair()
+            c_eph_priv, c_eph_pub = generate_p256_keypair()
+            c_nonce = "client_nonce_1"
+            c_eph_b64 = base64.b64encode(c_eph_pub).decode("ascii")
+            hello_signed = f"nova_and_test|{c_nonce}|{c_eph_b64}".encode("utf-8")
+            hello = {
+                "type": "HELLO",
+                "deviceId": "nova_and_test",
+                "identityPub": base64.b64encode(c_pub).decode("ascii"),
+                "ephPub": c_eph_b64,
+                "nonce": c_nonce,
+                "sig": base64.b64encode(sign_p256_sha256(c_priv, hello_signed)).decode("ascii"),
+            }
+            sock.sendall(_encode_ws_text_frame(json.dumps(hello)))
+
+            ack_frame = _read_ws_frame(sock)
+            self.assertIsNotNone(ack_frame)
+            ack = json.loads(ack_frame[1].decode("utf-8"))
+            self.assertEqual(ack["type"], "HELLO_ACK")
+            ack_signed = f"{ack['nonce']}|{c_nonce}|{ack['ephPub']}".encode("utf-8")
+            self.assertTrue(
+                verify_p256_sha256(
+                    base64.b64decode(ack["identityPub"]),
+                    ack_signed,
+                    base64.b64decode(ack["sig"]),
+                )
+            )
+
+            shared = ecdh_p256_shared_secret(c_eph_priv, base64.b64decode(ack["ephPub"]))
+            sess_key = hkdf_sha256(shared, f"{c_nonce}|{ack['nonce']}".encode("utf-8"))
+
+            # Send valid seq=1 signed frame
+            pjson = json.dumps({"entityType": "TODO", "entityId": "t1"}, separators=(",", ":"))
+            mac_b64 = base64.b64encode(hmac.new(sess_key, f"1|n_1|{pjson}".encode("utf-8"), hashlib.sha256).digest()).decode("ascii")
+            sock.sendall(
+                _encode_ws_text_frame(
+                    json.dumps({"type": "SYNC_PATCH", "seq": 1, "nonce": "n_1", "payloadJson": pjson, "hmac": mac_b64})
+                )
+            )
+            self.assertTrue(done_evt.wait(timeout=3.0))
+            self.assertEqual(len(received), 1)
+            self.assertEqual(received[0]["payload"]["entityId"], "t1")
+
+            # Send replay with same seq=1 -> MUST be ignored
+            sock.sendall(
+                _encode_ws_text_frame(
+                    json.dumps({"type": "SYNC_PATCH", "seq": 1, "nonce": "n_1", "payloadJson": pjson, "hmac": mac_b64})
+                )
+            )
+            time.sleep(0.15)
+            self.assertEqual(len(received), 1)
+        finally:
+            if sock is not None:
+                sock.close()
+            srv.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

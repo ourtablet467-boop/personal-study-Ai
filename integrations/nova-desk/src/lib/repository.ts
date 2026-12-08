@@ -16,6 +16,10 @@ import {
   writeBatch,
   type Unsubscribe
 } from 'firebase/firestore';
+import {
+  getAdoptedCompanionDeviceId,
+  getOrCreateBrowserEcdsaIdentity
+} from './companionBridge';
 import { getFirebaseClients, getLocalDeviceId, getLocalDeviceName } from './firebase';
 import {
   computeLeaseLiveElapsedSeconds,
@@ -30,7 +34,9 @@ import {
   type ActivityCategory,
   type ActivityEvent,
   type AppClassificationRule,
+  type CalendarStudyEvent,
   type DayOfWeekKey,
+  type DDayCountdown,
   type DevicePermissionStatus,
   type DevicePlatform,
   type DeviceRegistration,
@@ -38,11 +44,17 @@ import {
   type FocusSessionLease,
   type FocusSessionStatus,
   type MemoryCategory,
+  type PairingInvite,
   type PersonalMemory,
   type PseudoRivalProfile,
+  type SecurityAuditEvent,
+  type StudyBookRecord,
+  type StudyChallengeItem,
   type StudyLog,
   type StudySubject,
   type StudyTopic,
+  type TodoItem,
+  type TrustedDevice,
   type UserProfile,
   sortWakeAlarms,
   type WakeAlarmSummary
@@ -237,6 +249,14 @@ export interface EcosystemSubscriptions {
   onAcademicRecords: (r: AcademicRecord[]) => void;
   onPseudoRivals: (r: PseudoRivalProfile[]) => void;
   onWakeAlarms: (alarms: WakeAlarmSummary[]) => void;
+  onTodos?: (todos: TodoItem[]) => void;
+  onCalendarEvents?: (events: CalendarStudyEvent[]) => void;
+  onDDays?: (ddays: DDayCountdown[]) => void;
+  onBooks?: (books: StudyBookRecord[]) => void;
+  onChallenges?: (challenges: StudyChallengeItem[]) => void;
+  onTrustedDevices?: (devices: TrustedDevice[]) => void;
+  onPairingInvites?: (invites: PairingInvite[]) => void;
+  onAuditLogs?: (logs: SecurityAuditEvent[]) => void;
   onError: (msg: string) => void;
 }
 
@@ -584,6 +604,236 @@ export function subscribeUserEcosystem(userId: string, cb: EcosystemSubscription
       () => cb.onWakeAlarms([])
     )
   );
+
+  if (cb.onTodos) {
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'users', userId, 'todos'), orderBy('updatedAtMs', 'desc')),
+        (snap) => {
+          const list: TodoItem[] = snap.docs.map((d) => {
+            const x = d.data();
+            return {
+              id: d.id,
+              vaultId: String(x.vaultId ?? `vault_${userId}`),
+              userId: String(x.userId ?? userId),
+              subjectId: String(x.subjectId ?? ''),
+              subjectName: String(x.subjectName ?? ''),
+              title: String(x.title ?? ''),
+              notes: String(x.notes ?? ''),
+              dueDateKey: String(x.dueDateKey ?? ''),
+              completed: Boolean(x.completed ?? false),
+              completedAtMs: Number(x.completedAtMs ?? 0),
+              priority: Number(x.priority ?? 1),
+              sortOrder: Number(x.sortOrder ?? 0),
+              updatedByDeviceId: String(x.updatedByDeviceId ?? ''),
+              updatedAtMs: Number(x.updatedAtMs ?? 0)
+            };
+          });
+          cb.onTodos?.(list);
+        },
+        () => cb.onTodos?.([])
+      )
+    );
+  }
+
+  if (cb.onCalendarEvents) {
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'users', userId, 'calendarEvents'), orderBy('dateKey', 'asc')),
+        (snap) => {
+          const list: CalendarStudyEvent[] = snap.docs.map((d) => {
+            const x = d.data();
+            return {
+              id: d.id,
+              vaultId: String(x.vaultId ?? `vault_${userId}`),
+              userId: String(x.userId ?? userId),
+              title: String(x.title ?? ''),
+              subjectId: String(x.subjectId ?? ''),
+              dateKey: String(x.dateKey ?? ''),
+              startTimeMinutes: Number(x.startTimeMinutes ?? 540),
+              durationMinutes: Number(x.durationMinutes ?? 60),
+              eventType: (x.eventType as CalendarStudyEvent['eventType']) ?? 'STUDY_BLOCK',
+              completed: Boolean(x.completed ?? false),
+              updatedByDeviceId: String(x.updatedByDeviceId ?? ''),
+              updatedAtMs: Number(x.updatedAtMs ?? 0)
+            };
+          });
+          cb.onCalendarEvents?.(list);
+        },
+        () => cb.onCalendarEvents?.([])
+      )
+    );
+  }
+
+  if (cb.onDDays) {
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'users', userId, 'ddays'), orderBy('targetDateKey', 'asc')),
+        (snap) => {
+          const list: DDayCountdown[] = snap.docs.map((d) => {
+            const x = d.data();
+            return {
+              id: d.id,
+              vaultId: String(x.vaultId ?? `vault_${userId}`),
+              userId: String(x.userId ?? userId),
+              title: String(x.title ?? ''),
+              targetDateKey: String(x.targetDateKey ?? ''),
+              isPrimary: Boolean(x.isPrimary ?? false),
+              colorIndex: Number(x.colorIndex ?? 2),
+              updatedAtMs: Number(x.updatedAtMs ?? 0)
+            };
+          });
+          cb.onDDays?.(list);
+        },
+        () => cb.onDDays?.([])
+      )
+    );
+  }
+
+  if (cb.onBooks) {
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'users', userId, 'books'), orderBy('updatedAtMs', 'desc')),
+        (snap) => {
+          const list: StudyBookRecord[] = snap.docs.map((d) => {
+            const x = d.data();
+            return {
+              id: d.id,
+              vaultId: String(x.vaultId ?? `vault_${userId}`),
+              userId: String(x.userId ?? userId),
+              title: String(x.title ?? ''),
+              subjectId: String(x.subjectId ?? ''),
+              subjectName: String(x.subjectName ?? ''),
+              totalPages: Number(x.totalPages ?? 100),
+              currentPage: Number(x.currentPage ?? 0),
+              updatedAtMs: Number(x.updatedAtMs ?? 0)
+            };
+          });
+          cb.onBooks?.(list);
+        },
+        () => cb.onBooks?.([])
+      )
+    );
+  }
+
+  if (cb.onChallenges) {
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'users', userId, 'challenges'), orderBy('updatedAtMs', 'desc')),
+        (snap) => {
+          const list: StudyChallengeItem[] = snap.docs.map((d) => {
+            const x = d.data();
+            return {
+              id: d.id,
+              vaultId: String(x.vaultId ?? `vault_${userId}`),
+              userId: String(x.userId ?? userId),
+              title: String(x.title ?? ''),
+              category: String(x.category ?? 'STUDY_PLAN'),
+              description: String(x.description ?? ''),
+              targetValue: Number(x.targetValue ?? 7),
+              currentProgress: Number(x.currentProgress ?? 0),
+              unitLabel: String(x.unitLabel ?? 'days'),
+              isOfficial: Boolean(x.isOfficial ?? true),
+              joined: Boolean(x.joined ?? false),
+              updatedAtMs: Number(x.updatedAtMs ?? 0)
+            };
+          });
+          cb.onChallenges?.(list);
+        },
+        () => cb.onChallenges?.([])
+      )
+    );
+  }
+
+  const vaultId = `vault_${userId}`;
+  if (cb.onTrustedDevices) {
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'ownerVaults', vaultId, 'trustedDevices'), orderBy('lastSeenAt', 'desc')),
+        (snap) => {
+          const list: TrustedDevice[] = snap.docs.map((d) => {
+            const x = d.data();
+            return {
+              id: d.id,
+              vaultId: String(x.vaultId ?? vaultId),
+              deviceId: String(x.deviceId ?? d.id),
+              physicalDeviceKey: String(x.physicalDeviceKey ?? d.id),
+              platform: (x.platform as DevicePlatform) ?? 'WEB_DESK',
+              deviceName: String(x.deviceName ?? ''),
+              publicKeyBase64: String(x.publicKeyBase64 ?? ''),
+              keyFingerprint: String(x.keyFingerprint ?? ''),
+              pairingMethod: String(x.pairingMethod ?? ''),
+              revokedAt: Number(x.revokedAt ?? 0),
+              lastSeenAt: Number(x.lastSeenAt ?? 0),
+              transportCapableLan: Boolean(x.transportCapableLan ?? false),
+              lanHost: String(x.lanHost ?? ''),
+              lanPort: Number(x.lanPort ?? 0),
+              approvedByDeviceId: String(x.approvedByDeviceId ?? ''),
+              appVersion: String(x.appVersion ?? '4.5.0')
+            };
+          });
+          cb.onTrustedDevices?.(list);
+        },
+        () => cb.onTrustedDevices?.([])
+      )
+    );
+  }
+
+  if (cb.onPairingInvites) {
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'ownerVaults', vaultId, 'pairingInvites'), orderBy('expiresAtMs', 'desc'), limit(10)),
+        (snap) => {
+          const list: PairingInvite[] = snap.docs.map((d) => {
+            const x = d.data();
+            return {
+              id: d.id,
+              vaultId: String(x.vaultId ?? vaultId),
+              inviteCode: String(x.inviteCode ?? d.id),
+              creatorDeviceId: String(x.creatorDeviceId ?? ''),
+              creatorDeviceName: String(x.creatorDeviceName ?? ''),
+              creatorPublicKeyBase64: String(x.creatorPublicKeyBase64 ?? ''),
+              challengeNonce: String(x.challengeNonce ?? ''),
+              status: (x.status as PairingInvite['status']) ?? 'PENDING',
+              expiresAtMs: Number(x.expiresAtMs ?? 0),
+              claimedByDeviceId: String(x.claimedByDeviceId ?? ''),
+              claimedByDeviceName: String(x.claimedByDeviceName ?? ''),
+              claimedByPlatform: String(x.claimedByPlatform ?? ''),
+              claimedPublicKeyBase64: String(x.claimedPublicKeyBase64 ?? ''),
+              claimedSignatureBase64: String(x.claimedSignatureBase64 ?? ''),
+              lanEndpoint: String(x.lanEndpoint ?? '')
+            };
+          });
+          cb.onPairingInvites?.(list);
+        },
+        () => cb.onPairingInvites?.([])
+      )
+    );
+  }
+
+  if (cb.onAuditLogs) {
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'ownerVaults', vaultId, 'auditLogs'), orderBy('occurredAtMs', 'desc'), limit(25)),
+        (snap) => {
+          const list: SecurityAuditEvent[] = snap.docs.map((d) => {
+            const x = d.data();
+            return {
+              id: d.id,
+              vaultId: String(x.vaultId ?? vaultId),
+              actorDeviceId: String(x.actorDeviceId ?? ''),
+              targetDeviceId: String(x.targetDeviceId ?? ''),
+              eventType: String(x.eventType ?? ''),
+              summary: String(x.summary ?? ''),
+              occurredAtMs: Number(x.occurredAtMs ?? 0)
+            };
+          });
+          cb.onAuditLogs?.(list);
+        },
+        () => cb.onAuditLogs?.([])
+      )
+    );
+  }
 
   return () => {
     unsubs.forEach((u) => u());
@@ -1326,4 +1576,309 @@ export async function deleteAppRuleDoc(userId: string, ruleId: string): Promise<
   const clients = getFirebaseClients();
   if (!clients) throw new Error('Firebase not configured.');
   await deleteDoc(doc(clients.db, 'users', userId, 'appRules', ruleId));
+}
+
+// --- Phase A/C Owner Vault, Pairing & Ecosystem Domain CRUD ---
+
+export async function ensureDeskOwnerVaultRegistered(
+  userId: string,
+  displayName: string,
+  lanHost = '',
+  lanPort = 0
+): Promise<string> {
+  const clients = getFirebaseClients();
+  if (!clients) return `vault_${userId}`;
+  const { db } = clients;
+  const vaultId = `vault_${userId}`;
+  const deviceId = getLocalDeviceId();
+  const deviceName = getLocalDeviceName();
+  const hasCompanion = Boolean(getAdoptedCompanionDeviceId());
+  const platform: DevicePlatform = hasCompanion ? 'WINDOWS' : 'WEB_DESK';
+
+  const vaultRef = doc(db, 'ownerVaults', vaultId);
+  const vaultSnap = await getDoc(vaultRef);
+  if (!vaultSnap.exists()) {
+    await setDoc(vaultRef, {
+      vaultId,
+      ownerUid: userId,
+      memberUids: [userId],
+      displayName: displayName || 'Learner',
+      schemaVersion: 3,
+      migratedFromUid: userId,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    });
+  }
+
+  let publicKeyBase64 = '';
+  try {
+    const ident = await getOrCreateBrowserEcdsaIdentity();
+    publicKeyBase64 = ident.publicKeyBase64;
+  } catch {
+    publicKeyBase64 = 'desk-ecdsa-unavailable-fallback-public-key-placeholder';
+  }
+
+  const devRef = doc(db, 'ownerVaults', vaultId, 'trustedDevices', deviceId);
+  await setDoc(
+    devRef,
+    {
+      vaultId,
+      deviceId,
+      physicalDeviceKey: deviceId,
+      platform,
+      deviceName,
+      publicKeyBase64,
+      pairingMethod: hasCompanion ? 'WINDOWS_COMPANION_BRIDGE' : 'GOOGLE_WEB_DESK',
+      revokedAt: 0,
+      lastSeenAt: Date.now(),
+      transportCapableLan: Boolean(lanHost && lanPort > 0),
+      lanHost,
+      lanPort,
+      appVersion: DESK_APP_VERSION,
+      updatedAt: serverTimestamp()
+    },
+    { merge: true }
+  );
+  return vaultId;
+}
+
+export async function claimPairingInviteFromDesk(codeOrQr: string): Promise<{ vaultId: string; code: string }> {
+  const clients = getFirebaseClients();
+  if (!clients || !clients.auth.currentUser) throw new Error('Sign in required.');
+  const { db } = clients;
+  const currentUid = clients.auth.currentUser.uid;
+  let code = codeOrQr.trim().toUpperCase();
+  if (codeOrQr.trim().startsWith('{')) {
+    const parsed = JSON.parse(codeOrQr.trim()) as { code?: string };
+    code = (parsed.code ?? '').trim().toUpperCase();
+  }
+  if (code.length < 6) throw new Error('Enter a valid 8-character pairing code or QR JSON.');
+
+  const lookupSnap = await getDoc(doc(db, 'pairingLookup', code));
+  if (!lookupSnap.exists()) throw new Error(`Pairing code ${code} not found.`);
+  const data = lookupSnap.data();
+  const vaultId = String(data.vaultId ?? '');
+  const nonce = String(data.challengeNonce ?? '');
+  const expiresAtMs = Number(data.expiresAtMs ?? 0);
+  if (expiresAtMs > 0 && Date.now() > expiresAtMs) {
+    throw new Error(`Pairing code ${code} has expired.`);
+  }
+
+  const deviceId = getLocalDeviceId();
+  const deviceName = getLocalDeviceName();
+  const ident = await getOrCreateBrowserEcdsaIdentity();
+  const sigB64 = await ident.signProof(`${vaultId}|${code}|${nonce}|${deviceId}`);
+
+  await updateDoc(doc(db, 'ownerVaults', vaultId, 'pairingInvites', code), {
+    status: 'CLAIMED',
+    claimedByUid: currentUid,
+    claimedByDeviceId: deviceId,
+    claimedByDeviceName: deviceName,
+    claimedByPlatform: getAdoptedCompanionDeviceId() ? 'WINDOWS' : 'WEB_DESK',
+    claimedPublicKeyBase64: ident.publicKeyBase64,
+    claimedSignatureBase64: sigB64,
+    updatedAt: serverTimestamp()
+  });
+
+  return { vaultId, code };
+}
+
+export async function approvePairingInviteFromDesk(
+  vaultId: string,
+  invite: PairingInvite
+): Promise<void> {
+  const clients = getFirebaseClients();
+  if (!clients) throw new Error('Firebase not configured.');
+  const { db } = clients;
+  await setDoc(
+    doc(db, 'ownerVaults', vaultId, 'trustedDevices', invite.claimedByDeviceId),
+    {
+      vaultId,
+      deviceId: invite.claimedByDeviceId,
+      physicalDeviceKey: invite.claimedByDeviceId,
+      platform: (invite.claimedByPlatform as DevicePlatform) || 'ANDROID',
+      deviceName: invite.claimedByDeviceName || 'Paired Device',
+      publicKeyBase64: invite.claimedPublicKeyBase64,
+      pairingMethod: 'QR_ECDSA_CHALLENGE',
+      revokedAt: 0,
+      lastSeenAt: Date.now(),
+      approvedByDeviceId: getLocalDeviceId(),
+      updatedAt: serverTimestamp()
+    },
+    { merge: true }
+  );
+  await updateDoc(doc(db, 'ownerVaults', vaultId, 'pairingInvites', invite.inviteCode), {
+    status: 'APPROVED',
+    updatedAt: serverTimestamp()
+  });
+}
+
+export async function revokeVaultTrustedDevice(vaultId: string, targetDeviceId: string): Promise<void> {
+  const clients = getFirebaseClients();
+  if (!clients) throw new Error('Firebase not configured.');
+  await setDoc(
+    doc(clients.db, 'ownerVaults', vaultId, 'trustedDevices', targetDeviceId),
+    {
+      revokedAt: Date.now(),
+      updatedAt: serverTimestamp()
+    },
+    { merge: true }
+  );
+}
+
+export async function upsertTodoDesk(
+  userId: string,
+  item: Partial<TodoItem> & { title: string }
+): Promise<void> {
+  const clients = getFirebaseClients();
+  if (!clients) throw new Error('Firebase not configured.');
+  const id = item.id || `todo_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`;
+  const completed = Boolean(item.completed);
+  await setDoc(
+    doc(clients.db, 'users', userId, 'todos', id),
+    {
+      userId,
+      vaultId: `vault_${userId}`,
+      subjectId: item.subjectId ?? '',
+      subjectName: item.subjectName ?? '',
+      title: item.title.trim().slice(0, 240),
+      notes: (item.notes ?? '').trim().slice(0, 800),
+      dueDateKey: item.dueDateKey ?? '',
+      completed,
+      completedAtMs: completed ? item.completedAtMs || Date.now() : 0,
+      priority: item.priority ?? 1,
+      sortOrder: item.sortOrder ?? 0,
+      updatedByDeviceId: getLocalDeviceId(),
+      updatedAtMs: Date.now(),
+      updatedAt: serverTimestamp()
+    },
+    { merge: true }
+  );
+}
+
+export async function deleteTodoDesk(userId: string, todoId: string): Promise<void> {
+  const clients = getFirebaseClients();
+  if (!clients) throw new Error('Firebase not configured.');
+  await deleteDoc(doc(clients.db, 'users', userId, 'todos', todoId));
+}
+
+export async function upsertCalendarEventDesk(
+  userId: string,
+  ev: Partial<CalendarStudyEvent> & { title: string; dateKey: string }
+): Promise<void> {
+  const clients = getFirebaseClients();
+  if (!clients) throw new Error('Firebase not configured.');
+  const id = ev.id || `cal_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`;
+  await setDoc(
+    doc(clients.db, 'users', userId, 'calendarEvents', id),
+    {
+      userId,
+      vaultId: `vault_${userId}`,
+      title: ev.title.trim().slice(0, 200),
+      subjectId: ev.subjectId ?? '',
+      dateKey: ev.dateKey,
+      startTimeMinutes: ev.startTimeMinutes ?? 540,
+      durationMinutes: ev.durationMinutes ?? 60,
+      eventType: ev.eventType ?? 'STUDY_BLOCK',
+      completed: Boolean(ev.completed),
+      updatedByDeviceId: getLocalDeviceId(),
+      updatedAtMs: Date.now(),
+      updatedAt: serverTimestamp()
+    },
+    { merge: true }
+  );
+}
+
+export async function deleteCalendarEventDesk(userId: string, eventId: string): Promise<void> {
+  const clients = getFirebaseClients();
+  if (!clients) throw new Error('Firebase not configured.');
+  await deleteDoc(doc(clients.db, 'users', userId, 'calendarEvents', eventId));
+}
+
+export async function upsertDDayDesk(
+  userId: string,
+  item: Partial<DDayCountdown> & { title: string; targetDateKey: string }
+): Promise<void> {
+  const clients = getFirebaseClients();
+  if (!clients) throw new Error('Firebase not configured.');
+  const id = item.id || `dday_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`;
+  await setDoc(
+    doc(clients.db, 'users', userId, 'ddays', id),
+    {
+      userId,
+      vaultId: `vault_${userId}`,
+      title: item.title.trim().slice(0, 120),
+      targetDateKey: item.targetDateKey,
+      isPrimary: Boolean(item.isPrimary),
+      colorIndex: item.colorIndex ?? 2,
+      updatedAtMs: Date.now(),
+      updatedAt: serverTimestamp()
+    },
+    { merge: true }
+  );
+}
+
+export async function deleteDDayDesk(userId: string, ddayId: string): Promise<void> {
+  const clients = getFirebaseClients();
+  if (!clients) throw new Error('Firebase not configured.');
+  await deleteDoc(doc(clients.db, 'users', userId, 'ddays', ddayId));
+}
+
+export async function upsertBookDesk(
+  userId: string,
+  book: Partial<StudyBookRecord> & { title: string }
+): Promise<void> {
+  const clients = getFirebaseClients();
+  if (!clients) throw new Error('Firebase not configured.');
+  const id = book.id || `book_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`;
+  const total = Math.max(1, Math.trunc(book.totalPages ?? 100));
+  const cur = Math.min(total, Math.max(0, Math.trunc(book.currentPage ?? 0)));
+  await setDoc(
+    doc(clients.db, 'users', userId, 'books', id),
+    {
+      userId,
+      vaultId: `vault_${userId}`,
+      title: book.title.trim().slice(0, 160),
+      subjectId: book.subjectId ?? '',
+      subjectName: book.subjectName ?? '',
+      totalPages: total,
+      currentPage: cur,
+      updatedAtMs: Date.now(),
+      updatedAt: serverTimestamp()
+    },
+    { merge: true }
+  );
+}
+
+export async function deleteBookDesk(userId: string, bookId: string): Promise<void> {
+  const clients = getFirebaseClients();
+  if (!clients) throw new Error('Firebase not configured.');
+  await deleteDoc(doc(clients.db, 'users', userId, 'books', bookId));
+}
+
+export async function upsertChallengeDesk(
+  userId: string,
+  item: Partial<StudyChallengeItem> & { title: string }
+): Promise<void> {
+  const clients = getFirebaseClients();
+  if (!clients) throw new Error('Firebase not configured.');
+  const id = item.id || `chal_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`;
+  await setDoc(
+    doc(clients.db, 'users', userId, 'challenges', id),
+    {
+      userId,
+      vaultId: `vault_${userId}`,
+      title: item.title.trim().slice(0, 160),
+      category: item.category ?? 'STUDY_PLAN',
+      description: (item.description ?? '').trim().slice(0, 400),
+      targetValue: Math.max(1, Math.trunc(item.targetValue ?? 7)),
+      currentProgress: Math.max(0, Math.trunc(item.currentProgress ?? 0)),
+      unitLabel: item.unitLabel ?? 'days',
+      isOfficial: item.isOfficial ?? true,
+      joined: Boolean(item.joined),
+      updatedAtMs: Date.now(),
+      updatedAt: serverTimestamp()
+    },
+    { merge: true }
+  );
 }

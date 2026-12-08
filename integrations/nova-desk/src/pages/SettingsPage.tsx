@@ -1,5 +1,13 @@
-import { useState } from 'react';
-import { LogOut, ShieldCheck, Sliders } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Bot, KeyRound, LogOut, Plus, ShieldCheck, Sliders, Sparkles, Trash2 } from 'lucide-react';
+import {
+  deleteCompanionAiSlot,
+  listCompanionAiSlots,
+  routeCompanionAiPrompt,
+  upsertCompanionAiSlot,
+  type BridgeAiSlotMeta,
+  type CompanionHealthInfo
+} from '../lib/companionBridge';
 import {
   isTrustedDeviceEnabled,
   setTrustedDeviceEnabled
@@ -9,6 +17,9 @@ import type { AccountabilityMode, AppLanguage, UserProfile } from '../lib/models
 interface SettingsPageProps {
   profile: UserProfile;
   offlineQueueCount: number;
+  companionHealth?: CompanionHealthInfo | null;
+  bridgeToken?: string;
+  onSaveBridgeToken?: (token: string) => void;
   onSaveSettings: (patch: Partial<Omit<UserProfile, 'userId'>>) => Promise<void>;
   onSignOut: (preserveOfflineQueue: boolean) => Promise<void>;
 }
@@ -16,6 +27,9 @@ interface SettingsPageProps {
 export function SettingsPage({
   profile,
   offlineQueueCount,
+  companionHealth = null,
+  bridgeToken = '',
+  onSaveBridgeToken,
   onSaveSettings,
   onSignOut
 }: SettingsPageProps) {
@@ -28,6 +42,40 @@ export function SettingsPage({
   const [trustDevice, setTrustDevice] = useState(isTrustedDeviceEnabled());
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
   const [signOutConfirmOpen, setSignOutConfirmOpen] = useState(false);
+
+  // 10-Slot Multi-Key AI Vault (stored strictly in Windows DPAPI via localhost bridge)
+  const [slots, setSlots] = useState<BridgeAiSlotMeta[]>([]);
+  const [slotsStatus, setSlotsStatus] = useState<string>('');
+  const [tokenInput, setTokenInput] = useState(bridgeToken);
+  const [slotLabel, setSlotLabel] = useState('');
+  const [slotKind, setSlotKind] = useState<BridgeAiSlotMeta['providerKind']>('GEMINI');
+  const [slotModel, setSlotModel] = useState('gemini-2.5-flash');
+  const [slotApiKey, setSlotApiKey] = useState('');
+  const [slotTasks, setSlotTasks] = useState<string[]>([
+    'chat',
+    'nudge',
+    'weekly_analysis',
+    'wake_msg'
+  ]);
+  const [testResult, setTestResult] = useState<string>('');
+
+  async function refreshSlots(tok = bridgeToken) {
+    if (!tok) {
+      setSlotsStatus('Link your Windows Companion Bearer Token to manage up to 10 DPAPI-encrypted AI API keys.');
+      return;
+    }
+    const res = await listCompanionAiSlots(tok);
+    if (res.ok) {
+      setSlots(res.slots);
+      setSlotsStatus(`${res.slots.length}/10 slots encrypted in Windows DPAPI (zero keys in browser storage).`);
+    } else {
+      setSlotsStatus(res.error || 'Could not reach Windows Companion AI Vault.');
+    }
+  }
+
+  useEffect(() => {
+    void refreshSlots(bridgeToken);
+  }, [bridgeToken]);
 
   async function submitSettings(e: React.FormEvent) {
     e.preventDefault();
@@ -53,12 +101,61 @@ export function SettingsPage({
     );
   }
 
+  async function handleAddAiSlot(e: React.FormEvent) {
+    e.preventDefault();
+    if (!slotLabel.trim() || !slotApiKey.trim()) return;
+    const defaultUrl =
+      slotKind === 'GEMINI'
+        ? 'https://generativelanguage.googleapis.com/v1beta'
+        : slotKind === 'GROQ_COMPATIBLE'
+        ? 'https://api.groq.com/openai/v1'
+        : slotKind === 'OPENROUTER'
+        ? 'https://openrouter.ai/api/v1'
+        : 'https://api.openai.com/v1';
+
+    const res = await upsertCompanionAiSlot(
+      {
+        label: slotLabel.trim(),
+        providerKind: slotKind,
+        modelName: slotModel.trim() || 'gemini-2.5-flash',
+        baseUrl: defaultUrl,
+        apiKey: slotApiKey.trim(),
+        priorityOrder: slots.length,
+        assignedTasks: slotTasks
+      },
+      bridgeToken
+    );
+    if (res.ok) {
+      setSlotLabel('');
+      setSlotApiKey('');
+      await refreshSlots(bridgeToken);
+      setSavedMsg('AI API Key sealed inside Windows DPAPI.');
+    } else {
+      setSavedMsg(res.error || 'Failed to save AI slot.');
+    }
+  }
+
+  async function handleTestFailover() {
+    setTestResult('Routing test prompt through eligible DPAPI slots...');
+    const res = await routeCompanionAiPrompt(
+      { prompt: 'Reply in 6 words: NOVA ready for study.', task: 'chat' },
+      bridgeToken
+    );
+    if (res.ok) {
+      setTestResult(`Success via ${res.usedSlotId} (${res.usedModel}): ${res.text}`);
+      await refreshSlots(bridgeToken);
+    } else {
+      setTestResult(`Failover report: ${res.error}`);
+    }
+  }
+
   return (
     <div className="space-y-6">
       <div>
-        <h2 className="text-2xl font-extrabold text-white">Settings &amp; Privacy</h2>
+        <h2 className="text-2xl font-extrabold text-white">Settings, 10-Key AI Vault &amp; Privacy</h2>
         <p className="text-sm text-nova-muted">
-          Targets, accountability tone, accessibility, and shared-browser cache controls.
+          Targets, accountability tone, DPAPI 10-slot Gemini/OpenAI-compatible failover, and
+          shared-browser cache controls.
         </p>
       </div>
 
@@ -68,9 +165,159 @@ export function SettingsPage({
         </div>
       )}
 
+      {/* 10-Slot Multi-Key AI Vault */}
+      <section className="nova-card space-y-4 border-nova-amber/40 p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="flex items-center gap-2 text-base font-bold text-white">
+              <Bot className="h-4 w-4 text-nova-amber" /> 10-Slot AI Provider Vault &amp; Auto-Router
+            </h3>
+            <p className="text-xs text-nova-muted">{slotsStatus}</p>
+          </div>
+          <span className="rounded-full bg-nova-surfaceAlt px-3 py-1 text-xs font-bold text-nova-amber">
+            {companionHealth ? 'DPAPI Active' : 'Connect Companion'}
+          </span>
+        </div>
+
+        {onSaveBridgeToken && (
+          <div className="flex flex-wrap items-center gap-2">
+            <KeyRound className="h-4 w-4 text-nova-muted" />
+            <input
+              type="password"
+              value={tokenInput}
+              onChange={(e) => setTokenInput(e.target.value)}
+              placeholder="Local Bridge Bearer Token..."
+              className="nova-input flex-1 py-1.5 text-xs"
+            />
+            <button
+              type="button"
+              onClick={() => onSaveBridgeToken(tokenInput)}
+              className="nova-btn-secondary py-1.5 text-xs"
+            >
+              Unlock Vault
+            </button>
+            <button
+              type="button"
+              onClick={handleTestFailover}
+              disabled={!bridgeToken}
+              className="nova-btn-primary py-1.5 text-xs"
+            >
+              <Sparkles className="h-3.5 w-3.5" /> Test Auto-Route
+            </button>
+          </div>
+        )}
+
+        {testResult && (
+          <div className="rounded-xl bg-nova-bg p-3 text-xs text-slate-200">{testResult}</div>
+        )}
+
+        <form onSubmit={handleAddAiSlot} className="grid gap-2.5 sm:grid-cols-12">
+          <input
+            type="text"
+            value={slotLabel}
+            onChange={(e) => setSlotLabel(e.target.value)}
+            placeholder="Slot Label (e.g. Gemini Key #1)"
+            className="nova-input sm:col-span-3"
+          />
+          <select
+            value={slotKind}
+            onChange={(e) => {
+              const k = e.target.value as BridgeAiSlotMeta['providerKind'];
+              setSlotKind(k);
+              setSlotModel(
+                k === 'GEMINI'
+                  ? 'gemini-2.5-flash'
+                  : k === 'GROQ_COMPATIBLE'
+                  ? 'llama-3.3-70b-versatile'
+                  : 'gpt-4o-mini'
+              );
+            }}
+            className="nova-input sm:col-span-3"
+          >
+            <option value="GEMINI">Google Gemini API</option>
+            <option value="OPENAI_COMPATIBLE">OpenAI-Compatible</option>
+            <option value="GROQ_COMPATIBLE">Groq / Fast LLM</option>
+            <option value="OPENROUTER">OpenRouter</option>
+          </select>
+          <input
+            type="text"
+            value={slotModel}
+            onChange={(e) => setSlotModel(e.target.value)}
+            placeholder="Model ID"
+            className="nova-input sm:col-span-2"
+          />
+          <input
+            type="password"
+            value={slotApiKey}
+            onChange={(e) => setSlotApiKey(e.target.value)}
+            placeholder="Paste API key (DPAPI only)..."
+            className="nova-input sm:col-span-3"
+          />
+          <button
+            type="submit"
+            disabled={!bridgeToken || slots.length >= 10}
+            className="nova-btn-primary sm:col-span-1"
+            title="Seal Key in DPAPI"
+          >
+            <Plus className="h-4 w-4" />
+          </button>
+          <div className="flex flex-wrap items-center gap-3 text-xs text-nova-muted sm:col-span-12">
+            <span>Tasks:</span>
+            {(['chat', 'nudge', 'weekly_analysis', 'wake_msg'] as const).map((t) => {
+              const checked = slotTasks.includes(t);
+              return (
+                <label key={t} className="inline-flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={(e) =>
+                      setSlotTasks((prev) =>
+                        e.target.checked ? [...prev, t] : prev.filter((x) => x !== t)
+                      )
+                    }
+                    className="h-3.5 w-3.5 accent-nova-amber"
+                  />
+                  {t}
+                </label>
+              );
+            })}
+          </div>
+        </form>
+
+        <div className="space-y-2">
+          {slots.map((s) => (
+            <div
+              key={s.slotId}
+              className="nova-card-subtle flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
+            >
+              <div>
+                <p className="font-bold text-white">
+                  {s.label}{' '}
+                  <span className="font-mono text-nova-amber">{s.maskedKeyPreview}</span>
+                </p>
+                <p className="text-[11px] text-nova-muted">
+                  {s.providerKind} • {s.modelName} • OK:{s.successCount} Fail:{s.failureCount}
+                  {s.lastError ? ` • Last err: ${s.lastError}` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  await deleteCompanionAiSlot(s.slotId, bridgeToken);
+                  await refreshSlots(bridgeToken);
+                }}
+                className="rounded-lg p-1.5 text-slate-400 hover:text-rose-300"
+              >
+                <Trash2 className="h-4 w-4" />
+              </button>
+            </div>
+          ))}
+        </div>
+      </section>
+
       <form onSubmit={submitSettings} className="nova-card space-y-5 p-6">
         <h3 className="flex items-center gap-2 text-base font-bold text-white">
-          <Sliders className="h-4 w-4 text-indigo-300" /> Study &amp; Accountability Preferences
+          <Sliders className="h-4 w-4 text-nova-amber" /> Study &amp; Accountability Preferences
         </h3>
 
         <div className="grid gap-4 sm:grid-cols-2">
@@ -133,7 +380,7 @@ export function SettingsPage({
               type="checkbox"
               checked={reducedMotion}
               onChange={(e) => setReducedMotion(e.target.checked)}
-              className="h-4 w-4 accent-indigo-500"
+              className="h-4 w-4 accent-nova-amber"
             />
             <span>Reduced motion (disables mascot animations)</span>
           </label>
@@ -142,7 +389,7 @@ export function SettingsPage({
               type="checkbox"
               checked={soundEnabled}
               onChange={(e) => setSoundEnabled(e.target.checked)}
-              className="h-4 w-4 accent-indigo-500"
+              className="h-4 w-4 accent-nova-amber"
             />
             <span>Play soft completion chime when Focus Timer target ends</span>
           </label>
@@ -163,7 +410,7 @@ export function SettingsPage({
             type="checkbox"
             checked={trustDevice}
             onChange={(e) => handleTrustToggle(e.target.checked)}
-            className="mt-1 h-4 w-4 accent-indigo-500"
+            className="mt-1 h-4 w-4 accent-nova-amber"
           />
           <div>
             <p className="font-bold text-white">Trust this device for offline data</p>

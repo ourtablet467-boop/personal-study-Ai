@@ -2,6 +2,7 @@ package com.example.ai
 
 import android.util.Log
 import com.example.alarm.WakeMessageStyle
+import com.example.model.AiTaskType
 import com.example.model.AppLanguage
 import com.example.model.CompanionMessage
 import com.example.model.MessageSender
@@ -44,13 +45,13 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
     "deadline exceeded",
 )
 
-class SproutAiService {
-    private fun createModel(
-        modelName: String,
-        level: ThinkingLevel,
+class SproutAiService(
+    private val aiProviderManager: AiProviderManager? = null
+) {
+    private fun buildSystemInstructionText(
         companionName: String,
         intensity: PersonalityIntensity
-    ): GenerativeModel {
+    ): String {
         val toneGuide = when (intensity) {
             PersonalityIntensity.GENTLE ->
                 "Gentle, calm, patient, and encouraging. Never harsh or scolding; celebrate small steps warmly."
@@ -59,6 +60,28 @@ class SproutAiService {
             PersonalityIntensity.STRICT ->
                 "Direct, concise, and firm academic accountability. Call out missed targets and distractions plainly while keeping the learner focused on concrete recovery steps."
         }
+        return """
+            You are $companionName, the personal AI study accountability companion inside the NOVA Android study app.
+            Tone setting (${intensity.name}): $toneGuide
+
+            Strict product & accuracy rules:
+            - You monitor academic accountability for Bangladesh HSC 2027 Science students & personal learners, help the learner plan realistically, ask what they studied, analyze trends/setbacks, and give focused motivation.
+            - Match the learner's preferred language from context (EN = clear English, BN = natural Bangla/English study terms) when appropriate.
+            - Only cite confirmed Know Me facts, real academic records, and real study logs from context.
+            - NEVER generate quizzes, surprise tests, practice exams, test questions, or automatic academic question papers.
+            - NEVER fabricate or guess study statistics, streaks, distraction minutes, or app usage not explicitly present in the provided academic context.
+            - Distinguish honestly between manual study logs and verified focus/activity tracking if mentioned.
+            - Keep replies crisp, readable, and mobile/tablet-friendly (2–4 sentences unless a structured weekly breakdown is requested).
+        """.trimIndent()
+    }
+
+    private fun createModel(
+        modelName: String,
+        level: ThinkingLevel,
+        companionName: String,
+        intensity: PersonalityIntensity
+    ): GenerativeModel {
+        val instruction = buildSystemInstructionText(companionName, intensity)
         return Firebase.ai.generativeModel(
             modelName = modelName,
             generationConfig = generationConfig {
@@ -67,21 +90,7 @@ class SproutAiService {
                 }
             },
             systemInstruction = content {
-                text(
-                    """
-                    You are $companionName, the personal AI study accountability companion inside the NOVA Android study app.
-                    Tone setting (${intensity.name}): $toneGuide
-
-                    Strict product & accuracy rules:
-                    - You monitor academic accountability for Bangladesh HSC 2027 Science students & personal learners, help the learner plan realistically, ask what they studied, analyze trends/setbacks, and give focused motivation.
-                    - Match the learner's preferred language from context (EN = clear English, BN = natural Bangla/English study terms) when appropriate.
-                    - Only cite confirmed Know Me facts, real academic records, and real study logs from context.
-                    - NEVER generate quizzes, surprise tests, practice exams, test questions, or automatic academic question papers.
-                    - NEVER fabricate or guess study statistics, streaks, distraction minutes, or app usage not explicitly present in the provided academic context.
-                    - Distinguish honestly between manual study logs and verified focus/activity tracking if mentioned.
-                    - Keep replies crisp, readable, and mobile/tablet-friendly (2–4 sentences unless a structured weekly breakdown is requested).
-                    """.trimIndent()
-                )
+                text(instruction)
             }
         )
     }
@@ -153,6 +162,28 @@ class SproutAiService {
         return accumulated.toString().trim()
     }
 
+    private suspend fun tryRoutedExternalProvider(
+        task: AiTaskType,
+        companionName: String,
+        intensity: PersonalityIntensity,
+        prompt: String,
+        onChunk: ((String) -> Unit)? = null
+    ): String? {
+        val manager = aiProviderManager ?: return null
+        if (manager.selectCandidates(task).isEmpty()) return null
+        val sys = buildSystemInstructionText(companionName, intensity)
+        val result = manager.executePromptWithRouting(
+            task = task,
+            systemInstruction = sys,
+            prompt = prompt
+        )
+        if (result.ok && result.text.isNotBlank()) {
+            onChunk?.invoke(result.text)
+            return result.text
+        }
+        return null
+    }
+
     suspend fun streamDailyNudge(
         academicContext: String,
         intensity: PersonalityIntensity = PersonalityIntensity.PLAYFUL,
@@ -165,6 +196,14 @@ class SproutAiService {
 
             $academicContext
         """.trimIndent()
+
+        tryRoutedExternalProvider(
+            task = AiTaskType.NUDGE,
+            companionName = companionName,
+            intensity = intensity,
+            prompt = prompt,
+            onChunk = onChunk
+        )?.let { return it }
 
         return runWithFallback(companionName, intensity) { model ->
             collectStream(model, prompt, onChunk)
@@ -186,6 +225,14 @@ class SproutAiService {
             $academicContext
         """.trimIndent()
 
+        tryRoutedExternalProvider(
+            task = AiTaskType.NUDGE,
+            companionName = companionName,
+            intensity = intensity,
+            prompt = prompt,
+            onChunk = onChunk
+        )?.let { return it }
+
         return runWithFallback(companionName, intensity) { model ->
             collectStream(model, prompt, onChunk)
         }
@@ -203,6 +250,14 @@ class SproutAiService {
 
             $academicContext
         """.trimIndent()
+
+        tryRoutedExternalProvider(
+            task = AiTaskType.NUDGE,
+            companionName = companionName,
+            intensity = intensity,
+            prompt = prompt,
+            onChunk = onChunk
+        )?.let { return it }
 
         return runWithFallback(companionName, intensity) { model ->
             collectStream(model, prompt, onChunk)
@@ -226,6 +281,14 @@ class SproutAiService {
             $academicContext
         """.trimIndent()
 
+        tryRoutedExternalProvider(
+            task = AiTaskType.WEEKLY_ANALYSIS,
+            companionName = companionName,
+            intensity = intensity,
+            prompt = prompt,
+            onChunk = onChunk
+        )?.let { return it }
+
         return runWithFallback(companionName, intensity) { model ->
             collectStream(model, prompt, onChunk)
         }
@@ -246,6 +309,14 @@ class SproutAiService {
             $academicContext
         """.trimIndent()
 
+        tryRoutedExternalProvider(
+            task = AiTaskType.NUDGE,
+            companionName = companionName,
+            intensity = intensity,
+            prompt = prompt,
+            onChunk = onChunk
+        )?.let { return it }
+
         return runWithFallback(companionName, intensity) { model ->
             collectStream(model, prompt, onChunk)
         }
@@ -259,6 +330,26 @@ class SproutAiService {
         companionName: String = "NOVA",
         onChunk: (String) -> Unit
     ): String {
+        val transcript = recentMessages.takeLast(8).joinToString("\n") {
+            "${if (it.sender == MessageSender.USER.name) "Learner" else companionName}: ${it.message}"
+        }
+        val flatPrompt = """
+            Current academic context:
+            $academicContext
+
+            Recent chat transcript:
+            $transcript
+
+            Learner asks: $userPrompt
+        """.trimIndent()
+        tryRoutedExternalProvider(
+            task = AiTaskType.CHAT,
+            companionName = companionName,
+            intensity = intensity,
+            prompt = flatPrompt,
+            onChunk = onChunk
+        )?.let { return it }
+
         val history: List<Content> = buildList {
             add(
                 content("user") {
@@ -316,6 +407,14 @@ class SproutAiService {
             WakeMessageStyle.FIRM, WakeMessageStyle.DIRECT -> PersonalityIntensity.STRICT
             WakeMessageStyle.MOTIVATING -> PersonalityIntensity.PLAYFUL
         }
+        tryRoutedExternalProvider(
+            task = AiTaskType.WAKE_MSG,
+            companionName = companionName,
+            intensity = intensity,
+            prompt = prompt,
+            onChunk = null
+        )?.let { return it }
+
         return runWithFallback(companionName, intensity) { model ->
             model.generateContent(prompt).text.orEmpty().trim()
         }

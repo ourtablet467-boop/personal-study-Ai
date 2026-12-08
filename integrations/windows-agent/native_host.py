@@ -8,13 +8,18 @@ import sys
 import time
 from typing import Any, BinaryIO, Callable, Dict, Optional
 
-from config_schema import AGENT_VERSION
+from pathlib import Path
+
+from config_schema import AGENT_VERSION, default_data_dir
+from crypto_identity import WindowsIdentityManager
 from queue_store import QueueStore
 
 MAX_NATIVE_MESSAGE_BYTES = 1024 * 1024  # 1 MiB safety limit
 
 ALLOWED_COMMANDS = {
     "PING",
+    "GET_DEVICE_IDENTITY",
+    "SIGN_CHALLENGE",
     "SET_ACTIVE_USER",
     "FETCH_PENDING",
     "ACK_EVENTS",
@@ -69,8 +74,11 @@ def handle_request(
             "requestId": request_id,
         }
 
-    device_id = str(cfg.get("device_id") or "windows_pc_01")
+    data_dir = Path(cfg.get("data_dir") or default_data_dir())
     device_name = str(cfg.get("device_name") or "HP EliteBook G6")
+    ident_mgr = WindowsIdentityManager(data_dir, device_name=device_name)
+    ident = ident_mgr.get_or_create_identity(str(cfg.get("device_id") or ""))
+    device_id = ident.device_id
     active_uid = store.get_active_user_id()
 
     if req_type == "PING":
@@ -81,11 +89,44 @@ def handle_request(
             "requestId": request_id,
             "agentVersion": AGENT_VERSION,
             "deviceId": device_id,
+            "physicalDeviceKey": device_id,
             "deviceName": device_name,
+            "publicKeyBase64": ident.public_key_b64,
+            "fingerprint": ident.fingerprint,
             "activeUserId": active_uid,
             "monitoringPaused": store.is_monitoring_paused(),
             "focusShieldActive": bool(policy.get("focusShieldActive", False)),
             "queueDepth": store.count_pending(active_uid) if active_uid else 0,
+        }
+
+    if req_type == "GET_DEVICE_IDENTITY":
+        return {
+            "ok": True,
+            "type": "DEVICE_IDENTITY",
+            "requestId": request_id,
+            "deviceId": device_id,
+            "physicalDeviceKey": device_id,
+            "deviceName": device_name,
+            "publicKeyBase64": ident.public_key_b64,
+            "fingerprint": ident.fingerprint,
+            "storageBackend": ident.storage_backend,
+            "bridgePort": int(cfg.get("bridge_port") or 47831),
+            "bridgeToken": ident_mgr.get_or_create_bridge_token(),
+            "lanPort": int(cfg.get("lan_port") or 47832),
+        }
+
+    if req_type == "SIGN_CHALLENGE":
+        challenge_text = str(request.get("challenge") or "")
+        if not challenge_text:
+            return {"ok": False, "error": "missing_challenge", "requestId": request_id}
+        sig_b64 = ident_mgr.sign_data_b64(challenge_text.encode("utf-8"))
+        return {
+            "ok": True,
+            "type": "CHALLENGE_SIGNED",
+            "requestId": request_id,
+            "deviceId": device_id,
+            "publicKeyBase64": ident.public_key_b64,
+            "signatureBase64": sig_b64,
         }
 
     if req_type == "SET_ACTIVE_USER":

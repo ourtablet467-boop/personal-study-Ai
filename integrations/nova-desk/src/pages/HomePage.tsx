@@ -1,26 +1,28 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
-  Activity,
   AlertCircle,
-  BookCheck,
-  CheckCircle2,
-  Clock,
-  Eye,
-  Flame,
+  BookOpen,
+  CalendarDays,
+  Flag,
+  Pencil,
+  Play,
   Plus,
   Timer,
-  TrendingDown,
-  TrendingUp
+  Trash2
 } from 'lucide-react';
 import type { FullProgressAnalytics } from '../lib/analytics';
-import { dayKeyToday, formatDurationHms, formatMinutesCompact, todayDateKey } from '../lib/dateUtils';
+import { formatDurationHms, todayDateKey } from '../lib/dateUtils';
 import type {
+  DDayCountdown,
   FocusOutcome,
   FocusSessionLease,
+  StudyBookRecord,
+  StudyLog,
   StudySubject,
   StudyTopic,
   UserProfile
 } from '../lib/models';
+import { SUBJECT_COLORS } from '../lib/models';
 import { computeLeaseLiveElapsedSeconds, isLeaseTerminal } from '../lib/focusLease';
 import { NovaMascot } from '../components/NovaMascot';
 
@@ -29,9 +31,17 @@ interface HomePageProps {
   analytics: FullProgressAnalytics;
   subjects: StudySubject[];
   topics: StudyTopic[];
+  logs: StudyLog[];
+  ddays: DDayCountdown[];
+  books: StudyBookRecord[];
   activeLease: FocusSessionLease | null;
   localDeviceId: string;
-  onStartFocus: () => void;
+  localFocusSeconds?: number;
+  isLocalFocusing?: boolean;
+  onStartFocusForSubject: (subjectId: string, subjectName: string) => void;
+  onOpenFocus: () => void;
+  onOpenPlanner: () => void;
+  onOpenStatistics: () => void;
   onToggleTopic: (topicId: string, completed: boolean) => Promise<void>;
   onSaveManualLog: (payload: {
     subjectId: string;
@@ -42,6 +52,15 @@ interface HomePageProps {
     focusOutcome: FocusOutcome;
     reflectionNote: string;
   }) => Promise<void>;
+  onUpsertBook: (book: Partial<StudyBookRecord> & { title: string }) => Promise<void>;
+  onDeleteBook: (bookId: string) => Promise<void>;
+}
+
+function daysUntil(todayKey: string, targetKey: string): number {
+  const a = new Date(`${todayKey}T00:00:00`).getTime();
+  const b = new Date(`${targetKey}T00:00:00`).getTime();
+  if (Number.isNaN(a) || Number.isNaN(b)) return 0;
+  return Math.round((b - a) / 86_400_000);
 }
 
 export function HomePage({
@@ -49,23 +68,31 @@ export function HomePage({
   analytics,
   subjects,
   topics,
+  logs,
+  ddays,
+  books,
   activeLease,
   localDeviceId,
-  onStartFocus,
-  onToggleTopic,
-  onSaveManualLog
+  localFocusSeconds = 0,
+  isLocalFocusing = false,
+  onStartFocusForSubject,
+  onOpenFocus,
+  onOpenPlanner,
+  onOpenStatistics,
+  onSaveManualLog,
+  onUpsertBook,
+  onDeleteBook
 }: HomePageProps) {
-  const todayDay = dayKeyToday();
-  const todayTopics = topics.filter((t) => t.dayOfWeek === todayDay);
-  const completedTodayTopics = todayTopics.filter((t) => t.completed).length;
-
+  const todayKey = todayDateKey();
+  const [subTab, setSubTab] = useState<'TIMER' | 'BOOKS'>('TIMER');
   const [manualOpen, setManualOpen] = useState(false);
   const [manualSubjectId, setManualSubjectId] = useState(subjects[0]?.id ?? 'general_focus');
   const [manualTopic, setManualTopic] = useState('');
   const [manualMinutes, setManualMinutes] = useState('45');
-  const [manualNote, setManualNote] = useState('');
   const [savingManual, setSavingManual] = useState(false);
-  const [tappedMood, setTappedMood] = useState<'HAPPY' | 'CURIOUS' | 'MOTIVATING' | null>(null);
+
+  const [bookTitle, setBookTitle] = useState('');
+  const [bookTotalPages, setBookTotalPages] = useState('300');
 
   const nowMs = Date.now();
   const remoteActiveLease =
@@ -76,16 +103,24 @@ export function HomePage({
       ? activeLease
       : null;
 
-  const maxChartMin = Math.max(
-    profile.dailyTargetMinutes,
-    ...analytics.thirtyDayPoints.map((p) => p.verifiedFocusMinutes + p.manualMinutes),
-    60
+  const primaryDDay = useMemo(
+    () => ddays.find((d) => d.isPrimary) ?? ddays[0] ?? null,
+    [ddays]
   );
 
-  const dailyPct = Math.min(
-    100,
-    Math.round((analytics.todayVerifiedMinutes / Math.max(15, profile.dailyTargetMinutes)) * 100)
-  );
+  // Sum today's verified seconds per subject (plus active local running seconds if any)
+  const todaySecondsBySubject = useMemo(() => {
+    const map = new Map<string, number>();
+    logs
+      .filter((l) => l.dateKey === todayKey && l.source === 'FOCUS_TIMER')
+      .forEach((l) => {
+        const sec = l.durationSeconds > 0 ? l.durationSeconds : l.studiedMinutes * 60;
+        map.set(l.subjectId, (map.get(l.subjectId) ?? 0) + sec);
+      });
+    return map;
+  }, [logs, todayKey]);
+
+  const heroTodaySeconds = analytics.todayVerifiedMinutes * 60 + (isLocalFocusing ? localFocusSeconds : 0);
 
   async function submitManual(e: React.FormEvent) {
     e.preventDefault();
@@ -101,152 +136,127 @@ export function HomePage({
         studiedMinutes: mins,
         distractionMinutes: 0,
         focusOutcome: 'COMPLETED',
-        reflectionNote: manualNote.trim()
+        reflectionNote: ''
       });
       setManualTopic('');
-      setManualNote('');
       setManualOpen(false);
     } finally {
       setSavingManual(false);
     }
   }
 
-  return (
-    <div className="space-y-6">
-      {/* Top Hero */}
-      <section className="nova-card p-5 sm:p-6">
-        <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-start gap-4">
-            <NovaMascot
-              mood={
-                tappedMood ??
-                (analytics.todayVerifiedMinutes >= profile.dailyTargetMinutes
-                  ? 'CELEBRATING'
-                  : analytics.todayVerifiedMinutes > 0
-                  ? 'STUDYING'
-                  : 'FOCUSED')
-              }
-              size={70}
-              reducedMotion={profile.reducedMotionEnabled}
-              className="shrink-0"
-              onClick={() => {
-                const cycle: Array<'HAPPY' | 'CURIOUS' | 'MOTIVATING'> = ['HAPPY', 'CURIOUS', 'MOTIVATING'];
-                const next = tappedMood
-                  ? cycle[(cycle.indexOf(tappedMood) + 1) % cycle.length]
-                  : 'HAPPY';
-                setTappedMood(next);
-              }}
-            />
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-wider text-indigo-300">
-                {todayDateKey()} • {profile.academicLevel} {profile.examYear}
-              </p>
-              <h2 className="mt-1 text-2xl font-extrabold text-white">
-                Welcome back, {profile.displayName}
-              </h2>
-              <p className="mt-1 text-sm text-nova-muted">
-                {profile.mainAcademicTarget
-                  ? `Goal: ${profile.mainAcademicTarget}`
-                  : 'Complete a verified Focus Timer sprint to build streak & league XP.'}
-              </p>
-            </div>
-          </div>
+  async function handleAddBook(e: React.FormEvent) {
+    e.preventDefault();
+    if (!bookTitle.trim()) return;
+    await onUpsertBook({
+      title: bookTitle.trim(),
+      totalPages: Math.max(10, Number(bookTotalPages) || 200),
+      currentPage: 0,
+      subjectId: subjects[0]?.id ?? '',
+      subjectName: subjects[0]?.name ?? 'General'
+    });
+    setBookTitle('');
+  }
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button type="button" onClick={onStartFocus} className="nova-btn-primary">
+  return (
+    <div className="space-y-5">
+      {/* YPT-Inspired Pitch-Black Hero Timer Card */}
+      <section className="nova-card border-nova-border p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex items-center gap-2 rounded-full border border-nova-border bg-nova-surfaceAlt px-3 py-1 text-xs font-bold text-nova-amber">
+            <Flag className="h-3.5 w-3.5" />
+            {primaryDDay
+              ? `${primaryDDay.title} • D-${Math.max(0, daysUntil(todayKey, primaryDDay.targetDateKey))}`
+              : 'Add Exam D-Day in Calendar'}
+          </div>
+          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-nova-muted">
+            <CalendarDays className="h-3.5 w-3.5" /> {todayKey}
+          </span>
+        </div>
+
+        <div className="my-6 flex flex-col items-center justify-center text-center">
+          <div className="mb-2 flex items-center gap-3">
+            <NovaMascot
+              mood={isLocalFocusing ? 'STUDYING' : analytics.todayVerifiedMinutes > 0 ? 'FOCUSED' : 'IDLE'}
+              size={44}
+              reducedMotion={profile.reducedMotionEnabled}
+            />
+            <span className="text-xs font-bold uppercase tracking-widest text-nova-muted">
+              Today&apos;s Verified Focus
+            </span>
+          </div>
+          <p className="font-mono text-5xl font-black tracking-tight text-white sm:text-6xl nova-tnum">
+            {formatDurationHms(heroTodaySeconds)}
+          </p>
+          <p className="mt-2 text-xs text-nova-muted nova-tnum">
+            Goal {profile.dailyTargetMinutes}m • Manual Today {analytics.todayManualMinutes}m •{' '}
+            {topics.filter((t) => t.completed).length} topics checked
+          </p>
+
+          <div className="mt-5 flex flex-wrap justify-center gap-2.5">
+            <button type="button" onClick={onOpenFocus} className="nova-btn-primary">
               <Timer className="h-4 w-4" />
-              {remoteActiveLease ? 'View Active Session' : 'Start Focus Sprint'}
+              {isLocalFocusing ? 'Return to Fullscreen Timer' : 'Start Fullscreen Focus'}
             </button>
             <button
               type="button"
               onClick={() => setManualOpen((v) => !v)}
               className="nova-btn-secondary"
             >
-              <Plus className="h-4 w-4" />
-              Log Manual Study
+              <Plus className="h-4 w-4" /> Log Manual Study
             </button>
           </div>
         </div>
 
-        {/* Remote Lease Banner */}
+        {/* Remote Lease Handoff Strip */}
         {remoteActiveLease && (
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-nova-amber/40 bg-nova-amber/10 px-4 py-3 text-xs">
             <div className="flex items-center gap-2 text-amber-200">
-              <AlertCircle className="h-4 w-4 shrink-0 text-amber-300" />
+              <AlertCircle className="h-4 w-4 shrink-0 text-nova-amber" />
               <span>
-                Focus session active on <strong>{remoteActiveLease.ownerDeviceName}</strong> (
-                {remoteActiveLease.ownerPlatform}) • {remoteActiveLease.subjectName} •{' '}
-                {formatDurationHms(computeLeaseLiveElapsedSeconds(remoteActiveLease, nowMs))}
+                Active on <strong>{remoteActiveLease.ownerDeviceName}</strong> ({remoteActiveLease.subjectName} •{' '}
+                {formatDurationHms(computeLeaseLiveElapsedSeconds(remoteActiveLease, nowMs))})
               </span>
             </div>
             <button
               type="button"
-              onClick={onStartFocus}
-              className="font-bold text-indigo-300 hover:text-indigo-200"
+              onClick={onOpenFocus}
+              className="font-bold text-nova-amber hover:underline"
             >
-              Transfer to NOVA Desk →
+              Transfer to Laptop →
             </button>
           </div>
         )}
-
-        {/* Daily Target Bar */}
-        <div className="mt-5 space-y-1.5">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-semibold text-slate-200">
-              Today&apos;s Verified Goal Progress ({dailyPct}%)
-            </span>
-            <span className="text-nova-muted">
-              {analytics.todayVerifiedMinutes}m verified / {profile.dailyTargetMinutes}m goal
-            </span>
-          </div>
-          <div className="h-2.5 overflow-hidden rounded-full bg-nova-bg">
-            <div
-              className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-emerald-400 transition-all"
-              style={{ width: `${dailyPct}%` }}
-            />
-          </div>
-        </div>
       </section>
 
-      {/* Optional Manual Log Drawer */}
+      {/* Manual Study Drawer */}
       {manualOpen && (
-        <form onSubmit={submitManual} className="nova-card space-y-4 border-indigo-500/40 p-5">
+        <form onSubmit={submitManual} className="nova-card space-y-3 border-nova-amber/40 p-5">
           <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold text-white">
-              Add Self-Logged Offline Study (Books / Coaching)
-            </h3>
-            <span className="rounded-full bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-sky-300">
-              Tracked separately from Verified Timer XP
-            </span>
+            <h3 className="text-sm font-bold text-white">Self-Logged Offline Study</h3>
+            <span className="text-[11px] font-semibold text-sky-300">Tracked separately from Focus XP</span>
           </div>
           <div className="grid gap-3 sm:grid-cols-3">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-nova-muted">Subject</label>
-              <select
-                value={manualSubjectId}
-                onChange={(e) => setManualSubjectId(e.target.value)}
-                className="nova-input"
-              >
-                {subjects.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-                {subjects.length === 0 && <option value="general_focus">General Study</option>}
-              </select>
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-nova-muted">Topic</label>
-              <input
-                type="text"
-                value={manualTopic}
-                onChange={(e) => setManualTopic(e.target.value)}
-                placeholder="e.g. Thermodynamics Sheet"
-                className="nova-input"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-nova-muted">Minutes</label>
+            <select
+              value={manualSubjectId}
+              onChange={(e) => setManualSubjectId(e.target.value)}
+              className="nova-input"
+            >
+              {subjects.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+              {subjects.length === 0 && <option value="general_focus">General Study</option>}
+            </select>
+            <input
+              type="text"
+              value={manualTopic}
+              onChange={(e) => setManualTopic(e.target.value)}
+              placeholder="Topic / chapter studied..."
+              className="nova-input"
+            />
+            <div className="flex gap-2">
               <input
                 type="number"
                 min={1}
@@ -255,203 +265,166 @@ export function HomePage({
                 onChange={(e) => setManualMinutes(e.target.value)}
                 className="nova-input"
               />
+              <button type="submit" disabled={savingManual} className="nova-btn-primary shrink-0">
+                Save
+              </button>
             </div>
-          </div>
-          <div className="flex items-center justify-between gap-3">
-            <input
-              type="text"
-              value={manualNote}
-              onChange={(e) => setManualNote(e.target.value)}
-              placeholder="Optional reflection note..."
-              className="nova-input"
-            />
-            <button type="submit" disabled={savingManual} className="nova-btn-primary shrink-0">
-              {savingManual ? 'Saving...' : 'Save Log'}
-            </button>
           </div>
         </form>
       )}
 
-      {/* Strict Separation of Truth Tiers (4 Cards) */}
-      <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="nova-card p-4">
-          <div className="flex items-center justify-between text-xs text-emerald-300">
-            <span className="font-semibold">Verified Focus (Week)</span>
-            <CheckCircle2 className="h-4 w-4" />
-          </div>
-          <p className="mt-2 text-2xl font-extrabold text-white">
-            {formatMinutesCompact(analytics.verifiedStudyMinutesWeek)}
-          </p>
-          <p className="mt-1 text-[11px] text-nova-muted">
-            Today: {analytics.todayVerifiedMinutes}m • Grants streak &amp; XP
-          </p>
-        </div>
+      {/* YPT 4-Tab Bar Under Timer (Timer | Books | Statistics | Planner) */}
+      <div className="flex items-center gap-2 border-b border-nova-border pb-2">
+        <button
+          type="button"
+          onClick={() => setSubTab('TIMER')}
+          className={`rounded-xl px-4 py-2 text-xs font-bold transition ${
+            subTab === 'TIMER'
+              ? 'bg-nova-surfaceAlt text-nova-amber ring-1 ring-nova-amber/40'
+              : 'text-nova-muted hover:text-white'
+          }`}
+        >
+          Timer ({subjects.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('BOOKS')}
+          className={`rounded-xl px-4 py-2 text-xs font-bold transition ${
+            subTab === 'BOOKS'
+              ? 'bg-nova-surfaceAlt text-nova-amber ring-1 ring-nova-amber/40'
+              : 'text-nova-muted hover:text-white'
+          }`}
+        >
+          Books ({books.length})
+        </button>
+        <button
+          type="button"
+          onClick={onOpenStatistics}
+          className="rounded-xl px-4 py-2 text-xs font-bold text-nova-muted transition hover:text-white"
+        >
+          Statistics →
+        </button>
+        <button
+          type="button"
+          onClick={onOpenPlanner}
+          className="ml-auto inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold text-nova-muted transition hover:text-white"
+        >
+          <Pencil className="h-3.5 w-3.5" /> Edit Subjects
+        </button>
+      </div>
 
-        <div className="nova-card p-4">
-          <div className="flex items-center justify-between text-xs text-sky-300">
-            <span className="font-semibold">Manual Study (Week)</span>
-            <Clock className="h-4 w-4" />
-          </div>
-          <p className="mt-2 text-2xl font-extrabold text-white">
-            {formatMinutesCompact(analytics.manualStudyMinutesWeek)}
-          </p>
-          <p className="mt-1 text-[11px] text-nova-muted">
-            Today: {analytics.todayManualMinutes}m • Self-reported
-          </p>
-        </div>
-
-        <div className="nova-card p-4">
-          <div className="flex items-center justify-between text-xs text-indigo-300">
-            <span className="font-semibold">Observed Study Signals</span>
-            <Eye className="h-4 w-4" />
-          </div>
-          <p className="mt-2 text-2xl font-extrabold text-white">
-            {formatMinutesCompact(analytics.observedStudyMinutesWeek)}
-          </p>
-          <p className="mt-1 text-[11px] text-nova-muted">
-            Deduped desktop + browser telemetry (non-XP)
-          </p>
-        </div>
-
-        <div className="nova-card p-4">
-          <div className="flex items-center justify-between text-xs text-rose-300">
-            <span className="font-semibold">Distraction Time (Week)</span>
-            <Activity className="h-4 w-4" />
-          </div>
-          <p className="mt-2 text-2xl font-extrabold text-white">
-            {formatMinutesCompact(analytics.deviceDistractionMinutesWeek)}
-          </p>
-          <p className="mt-1 text-[11px] text-nova-muted">
-            Today: {analytics.todayDistractionMinutes}m across paired devices
-          </p>
-        </div>
-      </section>
-
-      {/* 30-Day Consistency Chart + Trend Insights */}
-      <section className="grid gap-4 lg:grid-cols-3">
-        <div className="nova-card p-5 lg:col-span-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-base font-bold text-white">30-Day Study Momentum</h3>
-              <p className="text-xs text-nova-muted">
-                Emerald = Verified Focus • Sky = Manual • Dashed = Daily Goal ({profile.dailyTargetMinutes}m)
-              </p>
+      {/* Subject Play List vs Books */}
+      {subTab === 'TIMER' ? (
+        <section className="nova-card divide-y divide-nova-border/70">
+          {subjects.map((sub) => {
+            const accent = SUBJECT_COLORS[((sub.colorIndex % 6) + 6) % 6];
+            const sec = todaySecondsBySubject.get(sub.id) ?? 0;
+            return (
+              <div
+                key={sub.id}
+                className="flex items-center justify-between gap-4 px-5 py-3.5 transition hover:bg-nova-surfaceAlt/50"
+              >
+                <div className="flex items-center gap-3.5">
+                  <button
+                    type="button"
+                    onClick={() => onStartFocusForSubject(sub.id, sub.name)}
+                    aria-label={`Start Focus Timer for ${sub.name}`}
+                    className="flex h-10 w-10 items-center justify-center rounded-full text-white transition hover:scale-105"
+                    style={{ backgroundColor: accent }}
+                  >
+                    <Play className="h-4 w-4 fill-current" />
+                  </button>
+                  <div>
+                    <p className="text-sm font-bold text-white">{sub.name}</p>
+                    <p className="text-xs text-nova-muted">
+                      Target: {sub.weeklyTargetHours}h / week
+                    </p>
+                  </div>
+                </div>
+                <p className="font-mono text-sm font-bold text-white nova-tnum">
+                  {formatDurationHms(sec)}
+                </p>
+              </div>
+            );
+          })}
+          {subjects.length === 0 && (
+            <div className="p-6 text-center text-sm text-nova-muted">
+              No subjects added yet. Click <strong>Edit Subjects</strong> to add your syllabus subjects.
             </div>
-            <span
-              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold ${
-                analytics.trendDirection === 'IMPROVING'
-                  ? 'bg-emerald-500/15 text-emerald-300'
-                  : analytics.trendDirection === 'SLIPPING'
-                  ? 'bg-rose-500/15 text-rose-300'
-                  : 'bg-slate-700 text-slate-200'
-              }`}
-            >
-              {analytics.trendDirection === 'SLIPPING' ? (
-                <TrendingDown className="h-3.5 w-3.5" />
-              ) : (
-                <TrendingUp className="h-3.5 w-3.5" />
-              )}
-              {analytics.trendDirection.replace('_', ' ')} ({analytics.weeklyDeltaPercent >= 0 ? '+' : ''}
-              {analytics.weeklyDeltaPercent}% vs prior 7d)
-            </span>
-          </div>
+          )}
+        </section>
+      ) : (
+        <section className="nova-card space-y-4 p-5">
+          <form onSubmit={handleAddBook} className="flex flex-wrap gap-2.5">
+            <input
+              type="text"
+              value={bookTitle}
+              onChange={(e) => setBookTitle(e.target.value)}
+              placeholder="Textbook or Module Title (e.g. Shahjahan Tapan Physics)..."
+              className="nova-input flex-1"
+              required
+            />
+            <input
+              type="number"
+              min={10}
+              max={3000}
+              value={bookTotalPages}
+              onChange={(e) => setBookTotalPages(e.target.value)}
+              className="nova-input w-28"
+              placeholder="Pages"
+            />
+            <button type="submit" className="nova-btn-primary">
+              <Plus className="h-4 w-4" /> Add Book
+            </button>
+          </form>
 
-          <div className="mt-5 flex h-40 items-end gap-1 border-b border-nova-border pb-1">
-            {analytics.thirtyDayPoints.map((pt) => {
-              const verifiedH = Math.round((pt.verifiedFocusMinutes / maxChartMin) * 100);
-              const manualH = Math.round((pt.manualMinutes / maxChartMin) * 100);
+          <div className="space-y-2.5">
+            {books.map((book) => {
+              const pct = Math.min(100, Math.round((book.currentPage / Math.max(1, book.totalPages)) * 100));
               return (
                 <div
-                  key={pt.dateKey}
-                  className="group relative flex h-full flex-1 flex-col justify-end"
-                  title={`${pt.dateKey}: ${pt.verifiedFocusMinutes}m verified, ${pt.manualMinutes}m manual`}
+                  key={book.id}
+                  className="nova-card-subtle flex flex-wrap items-center justify-between gap-3 p-3.5"
                 >
-                  <div className="flex w-full flex-col justify-end gap-[1px]">
-                    {pt.manualMinutes > 0 && (
-                      <div
-                        className="w-full rounded-t-sm bg-sky-400/80"
-                        style={{ height: `${Math.max(3, manualH * 1.35)}px` }}
-                      />
-                    )}
-                    {pt.verifiedFocusMinutes > 0 ? (
-                      <div
-                        className="w-full rounded-t-sm bg-emerald-400"
-                        style={{ height: `${Math.max(4, verifiedH * 1.35)}px` }}
-                      />
-                    ) : pt.manualMinutes === 0 ? (
-                      <div className="h-[3px] w-full rounded bg-slate-700/70" />
-                    ) : null}
+                  <div className="flex items-center gap-3">
+                    <BookOpen className="h-4 w-4 text-nova-amber" />
+                    <div>
+                      <p className="text-sm font-bold text-white">{book.title}</p>
+                      <p className="text-xs text-nova-muted nova-tnum">
+                        Page {book.currentPage} / {book.totalPages} ({pct}%)
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpsertBook({
+                          ...book,
+                          currentPage: Math.min(book.totalPages, book.currentPage + 10)
+                        })
+                      }
+                      className="nova-btn-secondary py-1 text-xs"
+                    >
+                      +10p
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteBook(book.id)}
+                      className="rounded-lg p-1.5 text-slate-400 hover:text-rose-300"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
                   </div>
                 </div>
               );
             })}
+            {books.length === 0 && (
+              <p className="text-xs text-nova-muted">Add textbooks above to track page progress across Android &amp; Desktop.</p>
+            )}
           </div>
-          <div className="mt-2 flex justify-between text-[11px] text-nova-muted">
-            <span>{analytics.thirtyDayPoints[0]?.shortDateLabel}</span>
-            <span>7d Target Consistency: {analytics.consistency7DayPercent}%</span>
-            <span>30d Consistency: {analytics.consistency30DayPercent}%</span>
-            <span>Today</span>
-          </div>
-        </div>
-
-        {/* Today's Planned Topics + Subject Deficits */}
-        <div className="nova-card flex flex-col justify-between p-5">
-          <div>
-            <div className="flex items-center justify-between">
-              <h3 className="flex items-center gap-2 text-base font-bold text-white">
-                <BookCheck className="h-4 w-4 text-indigo-300" />
-                Today&apos;s Topics ({completedTodayTopics}/{todayTopics.length})
-              </h3>
-            </div>
-            <div className="mt-3 max-h-48 space-y-2 overflow-y-auto pr-1">
-              {todayTopics.map((topic) => (
-                <label
-                  key={topic.id}
-                  className="flex cursor-pointer items-start gap-2.5 rounded-xl bg-nova-surfaceAlt/60 p-2.5 text-xs hover:bg-nova-surfaceAlt"
-                >
-                  <input
-                    type="checkbox"
-                    checked={topic.completed}
-                    onChange={(e) => onToggleTopic(topic.id, e.target.checked)}
-                    className="mt-0.5 h-4 w-4 rounded border-nova-border accent-indigo-500"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <p
-                      className={`font-medium ${
-                        topic.completed ? 'text-nova-muted line-through' : 'text-slate-100'
-                      }`}
-                    >
-                      {topic.topicTitle}
-                    </p>
-                    <p className="text-[11px] text-nova-muted">
-                      {subjects.find((s) => s.id === topic.subjectId)?.name ?? 'Subject'} •{' '}
-                      {topic.estimatedMinutes}m
-                    </p>
-                  </div>
-                </label>
-              ))}
-              {todayTopics.length === 0 && (
-                <p className="rounded-xl bg-nova-surfaceAlt/40 p-3 text-xs text-nova-muted">
-                  No topics scheduled for {todayDay}. Add topics or paste your plan in the Planner
-                  tab.
-                </p>
-              )}
-            </div>
-          </div>
-
-          {analytics.laggingSubjects.length > 0 && (
-            <div className="mt-4 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs">
-              <p className="flex items-center gap-1.5 font-semibold text-amber-200">
-                <Flame className="h-3.5 w-3.5" /> Lagging Behind Weekly Pace
-              </p>
-              <p className="mt-1 text-amber-100/80">
-                {analytics.laggingSubjects[0].subjectName}: {analytics.laggingSubjects[0].deficitMinutes}m
-                behind pace
-              </p>
-            </div>
-          )}
-        </div>
-      </section>
+        </section>
+      )}
     </div>
   );
 }

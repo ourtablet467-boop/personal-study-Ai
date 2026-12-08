@@ -1113,6 +1113,117 @@ test("Universal Ecosystem: activityEvents monotonic updates & focusLeases versio
   // Cross-user lease isolation
   await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("focusLeases").doc("active").get());
   await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("focusLeases").doc("active").delete());
+
+  // ── Phase A/C Owner Vault & Zero-Trust Cross-Device Pairing Rules ──────────
+  const vaultId = `vault_${ALICE_UID}`;
+  const vaultRef = aliceDb.collection("ownerVaults").doc(vaultId);
+  await assertSucceeds(
+    vaultRef.set({
+      vaultId,
+      ownerUid: ALICE_UID,
+      memberUids: [ALICE_UID],
+      displayName: "Alice",
+      schemaVersion: 3,
+      updatedAt: now,
+    })
+  );
+
+  // Strangers cannot read or list ownerVaults
+  await assertFails(bobDb.collection("ownerVaults").doc(vaultId).get());
+  await assertFails(bobDb.collection("ownerVaults").get());
+
+  // TrustedDevice requires publicKeyBase64 and member status
+  await assertSucceeds(
+    vaultRef.collection("trustedDevices").doc("nova_and_1").set({
+      vaultId,
+      deviceId: "nova_and_1",
+      platform: "ANDROID",
+      deviceName: "Walpad 8G",
+      publicKeyBase64: "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE1234567890abcdef",
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    bobDb.collection("ownerVaults").doc(vaultId).collection("trustedDevices").doc("rogue_dev").set({
+      vaultId,
+      deviceId: "rogue_dev",
+      publicKeyBase64: "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAErogue",
+      updatedAt: now,
+    })
+  );
+
+  // Pairing invite & exact-code non-listable lookup
+  await assertSucceeds(
+    vaultRef.collection("pairingInvites").doc("PAIR7788").set({
+      vaultId,
+      inviteCode: "PAIR7788",
+      challengeNonce: "nonce_abc",
+      status: "PENDING",
+      expiresAtMs: futureMs,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("pairingLookup").doc("PAIR7788").set({
+      vaultId,
+      inviteCode: "PAIR7788",
+      challengeNonce: "nonce_abc",
+      expiresAtMs: futureMs,
+    })
+  );
+  // pairingLookup MUST NOT be listable by anyone
+  await assertFails(bobDb.collection("pairingLookup").get());
+  await assertFails(aliceDb.collection("pairingLookup").get());
+  // Exact lookup with known code succeeds for authenticated device claiming
+  await assertSucceeds(bobDb.collection("pairingLookup").doc("PAIR7788").get());
+
+  // Claiming a PENDING invite allows attaching claim signature, cannot spoof status directly to APPROVED
+  await assertFails(
+    bobDb.collection("ownerVaults").doc(vaultId).collection("pairingInvites").doc("PAIR7788").update({
+      status: "APPROVED",
+      claimedByUid: BOB_UID,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("ownerVaults").doc(vaultId).collection("pairingInvites").doc("PAIR7788").update({
+      status: "CLAIMED",
+      claimedByUid: BOB_UID,
+      claimedByDeviceId: "nova_win_hp1",
+      claimedByDeviceName: "HP EliteBook G6",
+      claimedByPlatform: "WINDOWS",
+      claimedPublicKeyBase64: "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEwinpub",
+      claimedSignatureBase64: "MEUCIQCsig==",
+      updatedAt: now,
+    })
+  );
+
+  // Audit logs are append-only (no update/delete even by owner)
+  const auditRef = vaultRef.collection("auditLogs").doc("aud_1");
+  await assertSucceeds(
+    auditRef.set({
+      vaultId,
+      actorDeviceId: "nova_and_1",
+      eventType: "VAULT_BOOTSTRAPPED",
+      summary: "OK",
+      createdAt: now,
+    })
+  );
+  await assertFails(auditRef.update({ summary: "tampered" }));
+  await assertFails(auditRef.delete());
+
+  // Ecosystem domain collections (To-do & Books) isolate strictly by owner
+  const todoRef = aliceDb.collection("users").doc(ALICE_UID).collection("todos").doc("todo_1");
+  await assertSucceeds(
+    todoRef.set({
+      userId: ALICE_UID,
+      title: "Solve Physics Ch 3",
+      completed: false,
+      updatedAt: now,
+    })
+  );
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("todos").doc("todo_1").get());
 });
+
 
 

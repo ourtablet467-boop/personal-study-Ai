@@ -57,6 +57,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.alarm.WakeAlarmConfig
 import com.example.model.ActivityCategory
+import com.example.model.AiProviderKind
+import com.example.model.AiProviderSlotMeta
+import com.example.model.AiTaskType
 import com.example.model.DevicePlatform
 import com.example.model.NotificationIntensity
 import com.example.model.PersonalityIntensity
@@ -110,7 +113,14 @@ fun SettingsScreen(
     onUpdateWakeAlarm: (showBanner: Boolean, (WakeAlarmConfig) -> WakeAlarmConfig) -> Unit = { _, _ -> },
     onToggleFavoriteWakeMessage: (alarmId: String, msgId: String) -> Unit = { _, _ -> },
     onGenerateAiWakeMessage: (alarmId: String) -> Unit = {},
-    onRemoveCachedAiWakeMessage: (alarmId: String, msgText: String) -> Unit = { _, _ -> }
+    onRemoveCachedAiWakeMessage: (alarmId: String, msgText: String) -> Unit = { _, _ -> },
+    aiSlots: List<AiProviderSlotMeta> = emptyList(),
+    aiManualOverrideSlotId: String = "",
+    onUpsertAiSlot: (slotId: String, label: String, providerKind: AiProviderKind, modelName: String, baseUrl: String, apiKeyPlaintext: String?, enabled: Boolean, priorityOrder: Int, assignedTasks: Set<AiTaskType>, projectGroupTag: String) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
+    onDeleteAiSlot: (String) -> Unit = {},
+    onClearAiCooldown: (String) -> Unit = {},
+    onSetAiManualOverride: (String) -> Unit = {},
+    onOpenAllowedApps: () -> Unit = {}
 ) {
     val profile = data.profile
 
@@ -287,6 +297,16 @@ fun SettingsScreen(
                     )
                 }
             }
+
+            // 10-Slot Multi-Model AI Provider & Keystore Router
+            AiProvidersSectionCard(
+                slots = aiSlots,
+                manualOverrideSlotId = aiManualOverrideSlotId,
+                onUpsertSlot = onUpsertAiSlot,
+                onDeleteSlot = onDeleteAiSlot,
+                onClearCooldown = onClearAiCooldown,
+                onSetManualOverride = onSetAiManualOverride
+            )
 
             // Study Targets
             SproutCard {
@@ -511,6 +531,17 @@ fun SettingsScreen(
                     checked = appBlockHookEnabled,
                     onCheckedChange = { appBlockHookEnabled = it }
                 )
+
+                OutlinedButton(
+                    onClick = onOpenAllowedApps,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_open_allowed_apps_button")
+                ) {
+                    Icon(Icons.Rounded.Shield, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Configure Allowed Apps Whitelist")
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),

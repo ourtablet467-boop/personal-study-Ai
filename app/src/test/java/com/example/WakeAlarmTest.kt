@@ -296,10 +296,9 @@ class WakeAlarmTest {
 
     @Test
     @Config(sdk = [36], qualifiers = "w411dp-h920dp")
-    fun `wake alarm screen has no casual one-tap dismiss and requires deliberate emergency override confirmation`() {
+    fun `wake alarm screen uses clean Clock-style dismiss and snooze without emergency override clutter`() {
         composeTestRule.mainClock.autoAdvance = false
-        var overrideCalled = false
-        var disabledCalled = false
+        var dismissCalled = false
         composeTestRule.setContent {
             SproutTheme(darkTheme = true) {
                 WakeAlarmScreen(
@@ -318,10 +317,7 @@ class WakeAlarmTest {
                     hasLightSensor = false,
                     onSilenceToggle = {},
                     onSnooze = {},
-                    onEmergencyOverride = { disable ->
-                        overrideCalled = true
-                        if (disable) disabledCalled = true
-                    },
+                    onEmergencyOverride = { _ -> dismissCalled = true },
                     onRoutineCompleted = {},
                     onOpenNovaApp = {}
                 )
@@ -330,24 +326,17 @@ class WakeAlarmTest {
         composeTestRule.mainClock.advanceTimeBy(150L)
 
         composeTestRule.onNodeWithTag("wake_alarm_screen").assertIsDisplayed()
-        composeTestRule.onNodeWithText("25-Minute Room Light Routine").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Manual / Unverified Fallback (No Light Sensor on Device)").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("alarm_silence_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("wake_clock_controls_card").assertIsDisplayed()
         composeTestRule.onNodeWithTag("alarm_snooze_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("alarm_dismiss_button").assertIsDisplayed()
 
-        // Casual 1-tap dismiss must NOT exist in live mode
-        assertEquals(0, composeTestRule.onAllNodesWithTag("alarm_dismiss_button").fetchSemanticsNodes().size)
+        // Old Silence & Emergency Override clutter must be gone
+        assertEquals(0, composeTestRule.onAllNodesWithTag("alarm_silence_button").fetchSemanticsNodes().size)
+        assertEquals(0, composeTestRule.onAllNodesWithTag("alarm_emergency_override_button").fetchSemanticsNodes().size)
 
-        // Emergency Override opens confirmation dialog rather than stopping immediately
-        composeTestRule.onNodeWithTag("alarm_emergency_override_button").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithTag("alarm_dismiss_button").performClick()
         composeTestRule.mainClock.advanceTimeBy(50L)
-        assertFalse(overrideCalled)
-
-        composeTestRule.onNodeWithTag("emergency_override_dialog").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("confirm_override_and_disable_button").performClick()
-        composeTestRule.mainClock.advanceTimeBy(50L)
-        assertTrue(overrideCalled)
-        assertTrue(disabledCalled)
+        assertTrue(dismissCalled)
     }
 
     @Test

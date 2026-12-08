@@ -4,6 +4,9 @@ import com.example.model.AppLanguage
 
 data class NovaLocalizedStrings(
     val navHome: String,
+    val navTodo: String,
+    val navCalendar: String,
+    val navStatistics: String,
     val navPlanner: String,
     val navFocus: String,
     val navBattle: String,
@@ -32,6 +35,9 @@ data class NovaLocalizedStrings(
 object NovaStrings {
     private val en = NovaLocalizedStrings(
         navHome = "Home",
+        navTodo = "To-do",
+        navCalendar = "Calendar",
+        navStatistics = "Stats",
         navPlanner = "Planner",
         navFocus = "Focus",
         navBattle = "Battle",
@@ -59,6 +65,9 @@ object NovaStrings {
 
     private val bn = NovaLocalizedStrings(
         navHome = "হোম",
+        navTodo = "টু-ডু",
+        navCalendar = "ক্যালেন্ডার",
+        navStatistics = "পরিসংখ্যান",
         navPlanner = "প্ল্যানার",
         navFocus = "ফোকাস",
         navBattle = "ব্যাটেল",

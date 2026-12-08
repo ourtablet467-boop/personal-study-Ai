@@ -14,7 +14,10 @@ data class FocusShieldRuntimeState(
     val sessionEndTargetMs: Long = 0L,
     val blockedPackages: Set<String> = emptySet(),
     val bypassUntilEpochMs: Long = 0L,
-    val blockedLabelsByPkg: Map<String, String> = emptyMap()
+    val blockedLabelsByPkg: Map<String, String> = emptyMap(),
+    val strictWhitelistMode: Boolean = false,
+    val allowedPackages: Set<String> = emptySet(),
+    val showReturnButton: Boolean = true
 )
 
 object FocusShieldStateHolder {
@@ -25,13 +28,31 @@ object FocusShieldStateHolder {
 
     fun currentState(): FocusShieldRuntimeState = state
 
+    fun updateWhitelistSettings(context: Context, whitelist: com.example.model.FocusWhitelistSettings) {
+        state = state.copy(
+            strictWhitelistMode = whitelist.strictWhitelistMode,
+            allowedPackages = whitelist.allowedPackages.map { it.lowercase() }.toSet(),
+            showReturnButton = whitelist.showReturnButton
+        )
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("strict_whitelist", whitelist.strictWhitelistMode)
+            .putBoolean("show_return_button", whitelist.showReturnButton)
+            .putStringSet("allowed_pkgs", whitelist.allowedPackages)
+            .apply()
+    }
+
     fun configureMaster(context: Context, enabled: Boolean, rules: List<AppClassificationRule>) {
         val blocked = FocusShieldPolicy.resolveBlockedAndroidPackages(rules)
         val labels = rules.associate { it.packageOrDomain.lowercase() to it.displayLabel }
+        val whitelist = AllowedAppsManager(context).loadSettings()
         state = state.copy(
             masterEnabled = enabled,
             blockedPackages = blocked,
-            blockedLabelsByPkg = labels
+            blockedLabelsByPkg = labels,
+            strictWhitelistMode = whitelist.strictWhitelistMode,
+            allowedPackages = whitelist.allowedPackages,
+            showReturnButton = whitelist.showReturnButton
         )
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
@@ -50,13 +71,17 @@ object FocusShieldStateHolder {
         val master = state.masterEnabled || prefs.getBoolean("master_enabled", false)
         val blocked = FocusShieldPolicy.resolveBlockedAndroidPackages(rules)
         val labels = rules.associate { it.packageOrDomain.lowercase() to it.displayLabel }
+        val whitelist = AllowedAppsManager(context).loadSettings()
         state = state.copy(
             masterEnabled = master,
             sessionArmed = true,
             subjectName = subjectName.ifBlank { "Focused Study" },
             sessionEndTargetMs = System.currentTimeMillis() + targetMinutes * 60_000L,
             blockedPackages = blocked,
-            blockedLabelsByPkg = labels
+            blockedLabelsByPkg = labels,
+            strictWhitelistMode = whitelist.strictWhitelistMode,
+            allowedPackages = whitelist.allowedPackages,
+            showReturnButton = whitelist.showReturnButton
         )
     }
 

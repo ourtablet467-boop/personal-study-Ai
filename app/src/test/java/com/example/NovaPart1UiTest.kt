@@ -30,10 +30,10 @@ import com.example.ui.components.NovaReactionState
 import com.example.ui.components.NovaSceneType
 import com.example.ui.i18n.NovaStrings
 import com.example.ui.screens.BattleScreen
-import com.example.ui.screens.LeaderboardScreen
 import com.example.ui.screens.OnboardingFlowScreen
 import com.example.ui.screens.PlannerHubScreen
 import com.example.ui.screens.ProfileHubScreen
+import com.example.ui.screens.ProgressScreen
 import com.example.ui.theme.SproutTheme
 import com.example.viewmodel.PlatformStatusSnapshot
 import com.example.viewmodel.StudyDashboardData
@@ -113,7 +113,7 @@ class NovaPart1UiTest {
 
     @Test
     @Config(sdk = [36], qualifiers = "w360dp-h740dp")
-    fun `all 6 bottom navigation tabs display simultaneously on compact 360dp phone`() {
+    fun `all 5 bottom navigation tabs display simultaneously on compact 360dp phone`() {
         var currentTab by mutableStateOf(NovaDestination.HOME)
         composeTestRule.setContent {
             SproutTheme {
@@ -125,16 +125,19 @@ class NovaPart1UiTest {
             }
         }
 
+        assertEquals(5, NovaDestination.entries.size)
         NovaDestination.entries.forEach { dest ->
             composeTestRule.onNodeWithTag("nav_${dest.routeId}").assertIsDisplayed()
         }
 
-        composeTestRule.onNodeWithTag("nav_leaderboard").performClick()
-        assertEquals(NovaDestination.LEADERBOARD, currentTab)
+        composeTestRule.onNodeWithTag("nav_todo").performClick()
+        assertEquals(NovaDestination.TODO, currentTab)
+        composeTestRule.onNodeWithTag("nav_calendar").performClick()
+        assertEquals(NovaDestination.CALENDAR, currentTab)
+        composeTestRule.onNodeWithTag("nav_statistics").performClick()
+        assertEquals(NovaDestination.STATISTICS, currentTab)
         composeTestRule.onNodeWithTag("nav_battle").performClick()
         assertEquals(NovaDestination.BATTLE, currentTab)
-        composeTestRule.onNodeWithTag("nav_profile").performClick()
-        assertEquals(NovaDestination.PROFILE, currentTab)
     }
 
     @Test
@@ -282,7 +285,7 @@ class NovaPart1UiTest {
 
     @Test
     @Config(sdk = [36], qualifiers = "w411dp-h891dp")
-    fun `battle and leaderboard screens show PART 4 preview with zero fake rivals`() {
+    fun `battle and statistics screens stay separated cleanly`() {
         composeTestRule.mainClock.autoAdvance = false
         val data = sampleDashboardData(xp = 400L)
         var showBattle by mutableStateOf(true)
@@ -291,7 +294,11 @@ class NovaPart1UiTest {
                 if (showBattle) {
                     BattleScreen(data = data, onOpenFocusHub = {}, onNovaTapped = {})
                 } else {
-                    LeaderboardScreen(data = data)
+                    ProgressScreen(
+                        data = data,
+                        platformStatus = PlatformStatusSnapshot(),
+                        onLogManualSession = { _, _, _, _, _, _, _ -> }
+                    )
                 }
             }
         }
@@ -301,8 +308,7 @@ class NovaPart1UiTest {
 
         composeTestRule.runOnUiThread { showBattle = false }
         composeTestRule.mainClock.advanceTimeBy(150L)
-        composeTestRule.onNodeWithTag("leaderboard_screen").assertIsDisplayed()
-        composeTestRule.onNodeWithText("7-Tier League Ladder (No Fake Rivals)").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("statistics_screen").assertIsDisplayed()
     }
 
     @Test

@@ -27,7 +27,10 @@ class FocusShieldAccessibilityService : AccessibilityService() {
             sessionArmed = runtime.sessionArmed,
             blockedPackages = runtime.blockedPackages,
             bypassUntilEpochMs = runtime.bypassUntilEpochMs,
-            nowMs = nowMs
+            nowMs = nowMs,
+            strictWhitelistMode = runtime.strictWhitelistMode,
+            allowedPackages = runtime.allowedPackages,
+            selfPackageName = packageName
         )
         if (!shouldBlock) return
 

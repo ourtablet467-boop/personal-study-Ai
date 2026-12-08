@@ -77,44 +77,44 @@ internal val LightNovaSemanticColors = NovaSemanticColors(
     readingRoomBg = Color(0xFFF6F2E9),
     readingRoomDeskSurface = Color(0xFFFFFCF6),
     readingRoomLampGlow = Color(0xFFFFE59D),
-    alarmSurface = Color(0xFF14212B),
+    alarmSurface = Color(0xFF0E1117),
     alarmOnSurface = Color(0xFFF4F8FB)
 )
 
 internal val DarkNovaSemanticColors = NovaSemanticColors(
     isDark = true,
-    greenAccent = Color(0xFF7BE82E),
-    greenSoft = Color(0xFF1E4406),
-    onGreenSoft = Color(0xFFD6F9BA),
+    greenAccent = Color(0xFF56E37E),
+    greenSoft = Color(0xFF112A19),
+    onGreenSoft = Color(0xFFD6F9DC),
     skyAccent = Color(0xFF56C8FF),
-    skySoft = Color(0xFF0C3B54),
+    skySoft = Color(0xFF0D2838),
     onSkySoft = Color(0xFFD2F0FF),
     goldAccent = Color(0xFFFFD043),
-    goldSoft = Color(0xFF4A3500),
+    goldSoft = Color(0xFF332609),
     onGoldSoft = Color(0xFFFFF0C2),
     purpleAccent = Color(0xFFD99BFF),
-    purpleSoft = Color(0xFF3E1C5E),
+    purpleSoft = Color(0xFF2B1640),
     onPurpleSoft = Color(0xFFF3E2FF),
-    orangeAccent = Color(0xFFFFAA3B),
-    orangeSoft = Color(0xFF4D2900),
-    onOrangeSoft = Color(0xFFFFE6C4),
-    coralAccent = Color(0xFFFF8282),
-    coralSoft = Color(0xFF541818),
+    orangeAccent = NovaFocusAmber,
+    orangeSoft = NovaFocusAmberSoft,
+    onOrangeSoft = NovaFocusAmberSoftText,
+    coralAccent = Color(0xFFFF7B7B),
+    coralSoft = Color(0xFF3A1416),
     onCoralSoft = Color(0xFFFFDCDC),
-    actionGreenBg = Color(0xFF6FE01F),
-    actionGreenShadow = Color(0xFF3B8F00),
-    actionGreenText = Color(0xFF0A2100),
+    actionGreenBg = NovaFocusAmber,
+    actionGreenShadow = NovaFocusAmberPressed,
+    actionGreenText = NovaOledBlack,
     actionSkyBg = Color(0xFF4CC3FF),
     actionSkyShadow = Color(0xFF0E7AB0),
-    actionSkyText = Color(0xFF002133),
-    readingRoomBg = Color(0xFF121C22),
-    readingRoomDeskSurface = Color(0xFF1B2B33),
-    readingRoomLampGlow = Color(0xFF4A3B12),
-    alarmSurface = Color(0xFF0E171F),
-    alarmOnSurface = Color(0xFFF5F8FA)
+    actionSkyText = Color(0xFF001C2B),
+    readingRoomBg = NovaOledBlack,
+    readingRoomDeskSurface = NovaOledSurface,
+    readingRoomLampGlow = Color(0xFF3D2410),
+    alarmSurface = NovaOledBlack,
+    alarmOnSurface = NovaOledInk
 )
 
-val LocalNovaColors = staticCompositionLocalOf { LightNovaSemanticColors }
+val LocalNovaColors = staticCompositionLocalOf { DarkNovaSemanticColors }
 
 val MaterialTheme.novaColors: NovaSemanticColors
     @Composable
@@ -122,10 +122,10 @@ val MaterialTheme.novaColors: NovaSemanticColors
     get() = LocalNovaColors.current
 
 val NovaLightColorScheme = lightColorScheme(
-    primary = NovaGreenAction,
+    primary = NovaOrangeAction,
     onPrimary = NovaWhite,
-    primaryContainer = NovaGreenSoft,
-    onPrimaryContainer = NovaGreenDarkText,
+    primaryContainer = NovaOrangeSoft,
+    onPrimaryContainer = NovaOrangeDarkText,
     secondary = NovaSkyAction,
     onSecondary = NovaWhite,
     secondaryContainer = NovaSkySoft,
@@ -149,29 +149,29 @@ val NovaLightColorScheme = lightColorScheme(
 )
 
 val NovaDarkColorScheme = darkColorScheme(
-    primary = Color(0xFF6FE01F),
-    onPrimary = Color(0xFF0A2100),
-    primaryContainer = Color(0xFF1E4406),
-    onPrimaryContainer = Color(0xFFD6F9BA),
+    primary = NovaFocusAmber,
+    onPrimary = NovaOledBlack,
+    primaryContainer = NovaFocusAmberSoft,
+    onPrimaryContainer = NovaFocusAmberSoftText,
     secondary = Color(0xFF4CC3FF),
-    onSecondary = Color(0xFF002133),
-    secondaryContainer = Color(0xFF0C3B54),
+    onSecondary = Color(0xFF001D2D),
+    secondaryContainer = Color(0xFF0D2838),
     onSecondaryContainer = Color(0xFFD2F0FF),
     tertiary = Color(0xFFFFCA28),
-    onTertiary = Color(0xFF2B1E00),
-    tertiaryContainer = Color(0xFF4A3500),
+    onTertiary = Color(0xFF241900),
+    tertiaryContainer = Color(0xFF332609),
     onTertiaryContainer = Color(0xFFFFF0C2),
-    background = NovaDarkPaper,
-    onBackground = NovaDarkInk,
-    surface = NovaDarkSurface,
-    onSurface = NovaDarkInk,
-    surfaceVariant = NovaDarkSurfaceVariant,
-    onSurfaceVariant = NovaDarkInkMuted,
-    outline = Color(0xFF7B93A1),
-    outlineVariant = NovaDarkBorder,
+    background = NovaOledBlack,
+    onBackground = NovaOledInk,
+    surface = NovaOledSurface,
+    onSurface = NovaOledInk,
+    surfaceVariant = NovaOledSurfaceElevated,
+    onSurfaceVariant = NovaOledInkMuted,
+    outline = Color(0xFF6B7484),
+    outlineVariant = NovaOledBorder,
     error = Color(0xFFFF7B7B),
-    onError = Color(0xFF3D0000),
-    errorContainer = Color(0xFF541818),
+    onError = Color(0xFF380000),
+    errorContainer = Color(0xFF3A1416),
     onErrorContainer = Color(0xFFFFDCDC)
 )
 
@@ -185,7 +185,7 @@ val SproutShapes = Shapes(
 
 @Composable
 fun SproutTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    darkTheme: Boolean = true,
     isBangla: Boolean = false,
     content: @Composable () -> Unit
 ) {
